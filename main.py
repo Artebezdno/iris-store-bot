@@ -12,7 +12,7 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from threading import Thread
 
 import aiohttp
-from aiogram import Bot, Dispatcher, F, BaseMiddleware
+from aiogram import Bot, Dispatcher, F, BaseMiddleware, Router
 from aiogram.enums import ParseMode, ChatMemberStatus
 from aiogram.client.default import DefaultBotProperties
 from aiogram.filters import Command, CommandObject, CommandStart, StateFilter
@@ -123,6 +123,7 @@ bot = Bot(
     default=DefaultBotProperties(parse_mode=ParseMode.HTML)
 )
 dp = Dispatcher()
+main_router = Router()  # всё, что работает в личке с ботом
 
 users_file_lock = asyncio.Lock()
 suggestions_file_lock = asyncio.Lock()
@@ -836,16 +837,16 @@ dp.message.outer_middleware(SubscriptionMiddleware())
 dp.callback_query.outer_middleware(SubscriptionMiddleware())
 
 # Основной функционал (кнопки, заявки, админка) работает только в личке с ботом.
-# В группах бот отвечает на команды, см. раздел «РЕЖИМ ГРУППЫ» ниже.
-dp.message.filter(F.chat.type == "private")
-dp.callback_query.filter(F.message.chat.type == "private")
+# Фильтр стоит именно на main_router: фильтр на dp заблокировал бы и роутер группы.
+main_router.message.filter(F.chat.type == "private")
+main_router.callback_query.filter(F.message.chat.type == "private")
 
 
 # ==================================================
 # ХЕНДЛЕРЫ СТАРТА И ОТМЕНЫ
 # ==================================================
 
-@dp.message(CommandStart())
+@main_router.message(CommandStart())
 async def start(message: Message, state: FSMContext):
     await state.clear()
     await register_user(message.from_user)
@@ -853,19 +854,19 @@ async def start(message: Message, state: FSMContext):
     await message.answer("👋 Привет!\n\n📩 Нажми «Предложить пост» или обратись в «Поддержку».", reply_markup=main_keyboard(is_admin))
 
 
-@dp.message(F.text == "❌ Отмена")
+@main_router.message(F.text == "❌ Отмена")
 async def cancel_suggestion(message: Message, state: FSMContext):
     await state.clear()
     await message.answer("❌ Действие отменено.", reply_markup=main_keyboard(message.from_user.id == ADMIN_ID))
 
 
-@dp.message(F.text == "ℹ️ FAQ")
+@main_router.message(F.text == "ℹ️ FAQ")
 async def faq_open(message: Message, state: FSMContext):
     await state.clear()
     await message.answer(FAQ_TITLE, reply_markup=faq_menu_keyboard())
 
 
-@dp.callback_query(F.data.startswith("faq:"))
+@main_router.callback_query(F.data.startswith("faq:"))
 async def faq_callback(callback: CallbackQuery):
     key = callback.data.split(":", 1)[1]
 
@@ -884,7 +885,7 @@ async def faq_callback(callback: CallbackQuery):
     await callback.answer()
 
 
-@dp.callback_query(F.data == "check_sub")
+@main_router.callback_query(F.data == "check_sub")
 async def check_subscription(callback: CallbackQuery):
     if await is_subscribed(callback.from_user.id):
         await register_user(callback.from_user)
@@ -962,7 +963,7 @@ async def show_my_birthday(target: Message, user, state: FSMContext):
         await target.answer(BIRTHDAY_PROMPT, reply_markup=cancel_keyboard())
 
 
-@dp.message(F.text == "🎂 День рождения")
+@main_router.message(F.text == "🎂 День рождения")
 async def birthday_open(message: Message, state: FSMContext):
     await state.clear()
     await register_user(message.from_user)
@@ -972,14 +973,14 @@ async def birthday_open(message: Message, state: FSMContext):
     )
 
 
-@dp.callback_query(F.data == "bday:mine")
+@main_router.callback_query(F.data == "bday:mine")
 async def birthday_mine(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     await show_my_birthday(callback.message, callback.from_user, state)
     await callback.answer()
 
 
-@dp.callback_query(F.data == "bday:congrats")
+@main_router.callback_query(F.data == "bday:congrats")
 async def greet_start(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     if callback.from_user.id != ADMIN_ID:
@@ -993,14 +994,14 @@ async def greet_start(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@dp.callback_query(F.data == "bday:edit")
+@main_router.callback_query(F.data == "bday:edit")
 async def birthday_edit(callback: CallbackQuery, state: FSMContext):
     await state.set_state(BirthdayStates.waiting_date)
     await callback.message.answer(BIRTHDAY_PROMPT, reply_markup=cancel_keyboard())
     await callback.answer()
 
 
-@dp.callback_query(F.data == "bday:delete")
+@main_router.callback_query(F.data == "bday:delete")
 async def birthday_delete(callback: CallbackQuery):
     user_id = callback.from_user.id
     await set_birthday(user_id, None)
@@ -1020,7 +1021,7 @@ async def birthday_delete(callback: CallbackQuery):
     await callback.answer()
 
 
-@dp.message(Command("birthdays"), F.from_user.id == ADMIN_ID)
+@main_router.message(Command("birthdays"), F.from_user.id == ADMIN_ID)
 async def list_birthdays(message: Message, state: FSMContext):
     await state.clear()
     users = await load_users()
@@ -1057,8 +1058,8 @@ async def list_birthdays(message: Message, state: FSMContext):
 # СТАТИСТИКА ДЛЯ АДМИНА
 # ==================================================
 
-@dp.message(Command("stats"), F.from_user.id == ADMIN_ID)
-@dp.message(F.text == "📊 Статистика", F.from_user.id == ADMIN_ID)
+@main_router.message(Command("stats"), F.from_user.id == ADMIN_ID)
+@main_router.message(F.text == "📊 Статистика", F.from_user.id == ADMIN_ID)
 async def show_stats(message: Message, state: FSMContext):
     await state.clear()
     users = await load_users()
@@ -1119,8 +1120,8 @@ async def send_request_card(req: dict):
         await bot.send_message(ADMIN_ID, f"📩 Заявка №{request_id} (Стикер | {anon_status})", reply_markup=kb)
 
 
-@dp.message(Command("queue"), F.from_user.id == ADMIN_ID)
-@dp.message(F.text == "📋 Заявки", F.from_user.id == ADMIN_ID)
+@main_router.message(Command("queue"), F.from_user.id == ADMIN_ID)
+@main_router.message(F.text == "📋 Заявки", F.from_user.id == ADMIN_ID)
 async def show_queue(message: Message, state: FSMContext):
     await state.clear()
     suggestions = await load_suggestions()
@@ -1194,7 +1195,7 @@ async def resolve_user_arg(arg: str):
     return None
 
 
-@dp.message(Command("ban"), F.from_user.id == ADMIN_ID)
+@main_router.message(Command("ban"), F.from_user.id == ADMIN_ID)
 async def cmd_ban(message: Message, command: CommandObject, state: FSMContext):
     await state.clear()
     args = (command.args or "").strip()
@@ -1219,7 +1220,7 @@ async def cmd_ban(message: Message, command: CommandObject, state: FSMContext):
     )
 
 
-@dp.message(Command("unban"), F.from_user.id == ADMIN_ID)
+@main_router.message(Command("unban"), F.from_user.id == ADMIN_ID)
 async def cmd_unban(message: Message, command: CommandObject, state: FSMContext):
     await state.clear()
     args = (command.args or "").strip()
@@ -1239,7 +1240,7 @@ async def cmd_unban(message: Message, command: CommandObject, state: FSMContext)
     await message.answer(f"✅ Пользователь {target_id} разблокирован.")
 
 
-@dp.message(Command("banlist"), F.from_user.id == ADMIN_ID)
+@main_router.message(Command("banlist"), F.from_user.id == ADMIN_ID)
 async def cmd_banlist(message: Message, state: FSMContext):
     await state.clear()
     users = await load_users()
@@ -1266,7 +1267,7 @@ def ban_confirm_keyboard(request_id, user_id):
     ]])
 
 
-@dp.callback_query(F.data.startswith("ban_ask:"))
+@main_router.callback_query(F.data.startswith("ban_ask:"))
 async def ban_ask(callback: CallbackQuery):
     if callback.from_user.id != ADMIN_ID:
         await callback.answer("⛔ Нет доступа!", show_alert=True)
@@ -1276,7 +1277,7 @@ async def ban_ask(callback: CallbackQuery):
     await callback.answer("Забанить автора этой заявки?")
 
 
-@dp.callback_query(F.data.startswith("ban_no:"))
+@main_router.callback_query(F.data.startswith("ban_no:"))
 async def ban_no(callback: CallbackQuery):
     if callback.from_user.id != ADMIN_ID:
         await callback.answer("⛔ Нет доступа!", show_alert=True)
@@ -1286,7 +1287,7 @@ async def ban_no(callback: CallbackQuery):
     await callback.answer("Отменено.")
 
 
-@dp.callback_query(F.data.startswith("ban_yes:"))
+@main_router.callback_query(F.data.startswith("ban_yes:"))
 async def ban_yes(callback: CallbackQuery):
     if callback.from_user.id != ADMIN_ID:
         await callback.answer("⛔ Нет доступа!", show_alert=True)
@@ -1309,7 +1310,7 @@ async def ban_yes(callback: CallbackQuery):
 # РАССЫЛКА ДЛЯ АДМИНА
 # ==================================================
 
-@dp.message(F.text == "📢 Рассылка")
+@main_router.message(F.text == "📢 Рассылка")
 async def broadcast_start(message: Message, state: FSMContext):
     if message.from_user.id != ADMIN_ID:
         return
@@ -1317,7 +1318,7 @@ async def broadcast_start(message: Message, state: FSMContext):
     await message.answer("📢 Отправьте сообщение для рассылки всем пользователям:", reply_markup=cancel_keyboard())
 
 
-@dp.message(AdminStates.waiting_broadcast_message)
+@main_router.message(AdminStates.waiting_broadcast_message)
 async def broadcast_preview(message: Message, state: FSMContext):
     if message.from_user.id != ADMIN_ID:
         return
@@ -1329,7 +1330,7 @@ async def broadcast_preview(message: Message, state: FSMContext):
     await message.answer("👇 Запустить рассылку этого сообщения?", reply_markup=broadcast_confirm_keyboard())
 
 
-@dp.callback_query(F.data == "broadcast_cancel")
+@main_router.callback_query(F.data == "broadcast_cancel")
 async def broadcast_cancel_callback(callback: CallbackQuery, state: FSMContext):
     if callback.from_user.id != ADMIN_ID:
         return
@@ -1339,7 +1340,7 @@ async def broadcast_cancel_callback(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@dp.callback_query(F.data == "broadcast_confirm")
+@main_router.callback_query(F.data == "broadcast_confirm")
 async def broadcast_execute(callback: CallbackQuery, state: FSMContext):
     if callback.from_user.id != ADMIN_ID:
         await callback.answer("⛔ Нет доступа!", show_alert=True)
@@ -1373,7 +1374,7 @@ async def broadcast_execute(callback: CallbackQuery, state: FSMContext):
 # ПРЕДЛОЖКА ПОСТОВ
 # ==================================================
 
-@dp.message(F.text == "📩 Предложить пост")
+@main_router.message(F.text == "📩 Предложить пост")
 async def suggest_post(message: Message, state: FSMContext):
     await register_user(message.from_user)
 
@@ -1396,7 +1397,7 @@ async def suggest_post(message: Message, state: FSMContext):
     )
 
 
-@dp.message(SuggestionStates.waiting_post)
+@main_router.message(SuggestionStates.waiting_post)
 async def receive_post(message: Message, state: FSMContext):
     if message.text and not message.text.startswith("/"):
         post_type, post_text, file_id, post_caption = "text", message.text, "", ""
@@ -1420,7 +1421,7 @@ async def receive_post(message: Message, state: FSMContext):
     await message.answer("🕶 Как подписать твой пост?", reply_markup=anon_keyboard())
 
 
-@dp.callback_query(SuggestionStates.waiting_anon_choice, F.data.startswith("anon:"))
+@main_router.callback_query(SuggestionStates.waiting_anon_choice, F.data.startswith("anon:"))
 async def process_anon_choice(callback: CallbackQuery, state: FSMContext):
     is_anon = int(callback.data.split(":")[1])
     data = await state.get_data()
@@ -1504,7 +1505,7 @@ async def publish_post(request):
     return None
 
 
-@dp.callback_query(F.data.startswith("accept:"))
+@main_router.callback_query(F.data.startswith("accept:"))
 async def accept_post(callback: CallbackQuery):
     if callback.from_user.id != ADMIN_ID:
         await callback.answer("⛔ Нет доступа!", show_alert=True)
@@ -1545,7 +1546,7 @@ async def accept_post(callback: CallbackQuery):
 # РЕДАКТИРОВАНИЕ ПОСТА АДМИНОМ
 # ==================================================
 
-@dp.callback_query(F.data.startswith("edit_prep:"))
+@main_router.callback_query(F.data.startswith("edit_prep:"))
 async def edit_post_prep(callback: CallbackQuery, state: FSMContext):
     if callback.from_user.id != ADMIN_ID:
         await callback.answer("⛔ Нет доступа!", show_alert=True)
@@ -1566,7 +1567,7 @@ async def edit_post_prep(callback: CallbackQuery, state: FSMContext):
     await callback.answer("Ожидаю текст.")
 
 
-@dp.message(AdminStates.waiting_edit_text)
+@main_router.message(AdminStates.waiting_edit_text)
 async def save_edited_post(message: Message, state: FSMContext):
     if message.from_user.id != ADMIN_ID:
         return
@@ -1618,7 +1619,7 @@ async def save_edited_post(message: Message, state: FSMContext):
 # ОТКЛОНЕНИЕ ЗАЯВКИ
 # ==================================================
 
-@dp.callback_query(F.data.startswith("reject:"))
+@main_router.callback_query(F.data.startswith("reject:"))
 async def reject_post(callback: CallbackQuery, state: FSMContext):
     if callback.from_user.id != ADMIN_ID:
         await callback.answer("⛔ Нет доступа!", show_alert=True)
@@ -1636,7 +1637,7 @@ async def reject_post(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@dp.message(AdminStates.waiting_reason)
+@main_router.message(AdminStates.waiting_reason)
 async def reject_reason(message: Message, state: FSMContext):
     if message.from_user.id != ADMIN_ID:
         return
@@ -1667,7 +1668,7 @@ async def reject_reason(message: Message, state: FSMContext):
 # ПОДДЕРЖКА
 # ==================================================
 
-@dp.message(F.text == "💬 Поддержка")
+@main_router.message(F.text == "💬 Поддержка")
 async def support_start(message: Message, state: FSMContext):
     # Лимит: для админа не действует
     if message.from_user.id != ADMIN_ID:
@@ -1686,7 +1687,7 @@ async def support_start(message: Message, state: FSMContext):
     await message.answer("💬 Напиши сообщение для поддержки:", reply_markup=cancel_keyboard())
 
 
-@dp.message(SupportStates.waiting_message)
+@main_router.message(SupportStates.waiting_message)
 async def receive_support_message(message: Message, state: FSMContext):
     if message.text == "❌ Отмена":
         await state.clear()
@@ -1706,13 +1707,13 @@ async def receive_support_message(message: Message, state: FSMContext):
     await state.clear()
 
 
-@dp.callback_query(F.data == "support_read")
+@main_router.callback_query(F.data == "support_read")
 async def support_read_callback(callback: CallbackQuery):
     await callback.message.edit_reply_markup(reply_markup=None)
     await callback.answer("✅ Прочитано.")
 
 
-@dp.callback_query(F.data.startswith("support_reply:"))
+@main_router.callback_query(F.data.startswith("support_reply:"))
 async def support_reply_callback(callback: CallbackQuery, state: FSMContext):
     if callback.from_user.id != ADMIN_ID:
         return
@@ -1722,7 +1723,7 @@ async def support_reply_callback(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@dp.message(AdminStates.waiting_support_reply)
+@main_router.message(AdminStates.waiting_support_reply)
 async def send_support_reply(message: Message, state: FSMContext):
     if message.from_user.id != ADMIN_ID:
         return
@@ -1742,7 +1743,7 @@ async def send_support_reply(message: Message, state: FSMContext):
 # ДНИ РОЖДЕНИЯ: ВВОД ДАТЫ
 # ==================================================
 
-@dp.message(BirthdayStates.waiting_date)
+@main_router.message(BirthdayStates.waiting_date)
 async def birthday_receive(message: Message, state: FSMContext):
     if not message.text:
         await message.answer("❌ Отправь дату текстом, например 10.05.2004")
@@ -1772,7 +1773,7 @@ async def birthday_receive(message: Message, state: FSMContext):
 # ПОЗДРАВЛЕНИЕ ДРУГА
 # ==================================================
 
-@dp.message(GreetStates.waiting_target)
+@main_router.message(GreetStates.waiting_target)
 async def greet_target(message: Message, state: FSMContext):
     if not message.text:
         await message.answer("❌ Напиши @юзернейм текстом.")
@@ -1810,7 +1811,7 @@ async def greet_target(message: Message, state: FSMContext):
     )
 
 
-@dp.message(GreetStates.waiting_text)
+@main_router.message(GreetStates.waiting_text)
 async def greet_text(message: Message, state: FSMContext):
     if not message.text:
         await message.answer("❌ Отправь поздравление текстом.")
@@ -1867,7 +1868,7 @@ async def greet_text(message: Message, state: FSMContext):
         )
 
 
-@dp.callback_query(GreetStates.waiting_choice, F.data.startswith("greet:"))
+@main_router.callback_query(GreetStates.waiting_choice, F.data.startswith("greet:"))
 async def greet_choice(callback: CallbackQuery, state: FSMContext):
     action = callback.data.split(":")[1]
     data = await state.get_data()
@@ -1905,7 +1906,7 @@ async def greet_choice(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@dp.callback_query(F.data.startswith("greet:"))
+@main_router.callback_query(F.data.startswith("greet:"))
 async def greet_stale(callback: CallbackQuery):
     await callback.answer("Это сообщение устарело. Начни заново через «🎂 День рождения».", show_alert=True)
 
@@ -1943,7 +1944,7 @@ async def deliver_admin_text(target_id: int, text: str, who: str) -> str:
         return f"❌ Не получилось отправить {who}."
 
 
-@dp.message(StateFilter(None), F.from_user.id == ADMIN_ID, F.text)
+@main_router.message(StateFilter(None), F.from_user.id == ADMIN_ID, F.text)
 async def admin_direct_message(message: Message):
     parts = message.text.split("\n", 1)
     first_line = parts[0].strip()
@@ -1966,7 +1967,7 @@ async def admin_direct_message(message: Message):
     await message.answer(result)
 
 
-@dp.callback_query(F.data.startswith("write_author:"))
+@main_router.callback_query(F.data.startswith("write_author:"))
 async def write_author_prepare(callback: CallbackQuery, state: FSMContext):
     if callback.from_user.id != ADMIN_ID:
         await callback.answer("⛔ Нет доступа!", show_alert=True)
@@ -1982,7 +1983,7 @@ async def write_author_prepare(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@dp.message(AdminStates.waiting_author_message)
+@main_router.message(AdminStates.waiting_author_message)
 async def write_author_send(message: Message, state: FSMContext):
     if message.from_user.id != ADMIN_ID:
         return
@@ -2001,6 +2002,7 @@ async def write_author_send(message: Message, state: FSMContext):
 # В группах бот отвечает только на команды, без клавиатур.
 # ==================================================
 
+dp.include_router(main_router)
 dp.include_router(group_mode.create_group_router(bot, is_subscribed, ADMIN_ID, CHANNEL_URL))
 
 
