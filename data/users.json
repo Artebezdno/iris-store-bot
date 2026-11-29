@@ -120,5 +120,11 @@
         "username": "Vanaerty",
         "full_name": "Ванек",
         "status": "active"
+    },
+    "136817688": {
+        "user_id": 136817688,
+        "username": "Channel_Bot",
+        "full_name": "Channel",
+        "status": "active"
     }
 }
