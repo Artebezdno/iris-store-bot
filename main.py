@@ -15,7 +15,7 @@ import aiohttp
 from aiogram import Bot, Dispatcher, F, BaseMiddleware
 from aiogram.enums import ParseMode, ChatMemberStatus
 from aiogram.client.default import DefaultBotProperties
-from aiogram.filters import Command, CommandStart, StateFilter
+from aiogram.filters import Command, CommandObject, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
@@ -28,6 +28,8 @@ from aiogram.types import (
     ReplyKeyboardRemove,
 )
 from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError, TelegramBadRequest
+
+import group as group_mode
 
 try:
     from zoneinfo import ZoneInfo
@@ -727,7 +729,8 @@ def admin_keyboard(request_id, user_id):
         [InlineKeyboardButton(text="✅ Принять", callback_data=f"accept:{request_id}"),
          InlineKeyboardButton(text="✏️ Редактировать", callback_data=f"edit_prep:{request_id}")],
         [InlineKeyboardButton(text="❌ Отклонить", callback_data=f"reject:{request_id}"),
-         InlineKeyboardButton(text="✉️ Написать автору", callback_data=f"write_author:{user_id}")]
+         InlineKeyboardButton(text="✉️ Написать автору", callback_data=f"write_author:{user_id}")],
+        [InlineKeyboardButton(text="🚫 Забанить автора", callback_data=f"ban_ask:{request_id}:{user_id}")]
     ])
 
 
@@ -782,13 +785,31 @@ async def is_subscribed(user_id: int) -> bool:
     return False
 
 
+async def is_banned(user_id: int) -> bool:
+    users = await load_users()
+    return bool(users.get(str(user_id), {}).get("banned"))
+
+
 class SubscriptionMiddleware(BaseMiddleware):
     async def __call__(self, handler, event, data):
+        # В группах проверку подписки и бана не делаем: там бот отвечает только на команды
+        chat = data.get("event_chat")
+        if chat is not None and chat.type != "private":
+            return await handler(event, data)
+
         user = data.get("event_from_user")
 
         # Админа и неопределённых пользователей не проверяем
         if user is None or user.id == ADMIN_ID:
             return await handler(event, data)
+
+        # Забаненным бот не отвечает ни на что, кроме сообщения о бане
+        if await is_banned(user.id):
+            if isinstance(event, Message):
+                await event.answer("🚫 Ты заблокирован в этом боте.")
+            elif isinstance(event, CallbackQuery):
+                await event.answer("🚫 Ты заблокирован в этом боте.", show_alert=True)
+            return None
 
         # Кнопку «Я подписался» пропускаем, она сама проверяет подписку
         if isinstance(event, CallbackQuery) and event.data == "check_sub":
@@ -813,6 +834,11 @@ class SubscriptionMiddleware(BaseMiddleware):
 
 dp.message.outer_middleware(SubscriptionMiddleware())
 dp.callback_query.outer_middleware(SubscriptionMiddleware())
+
+# Основной функционал (кнопки, заявки, админка) работает только в личке с ботом.
+# В группах бот отвечает на команды, см. раздел «РЕЖИМ ГРУППЫ» ниже.
+dp.message.filter(F.chat.type == "private")
+dp.callback_query.filter(F.message.chat.type == "private")
 
 
 # ==================================================
@@ -1043,13 +1069,15 @@ async def show_stats(message: Message, state: FSMContext):
     active = total - blocked
     pending = len(suggestions)
     with_bday = sum(1 for u in users.values() if u.get("birthday"))
+    banned_n = sum(1 for u in users.values() if u.get("banned"))
 
     await message.answer(
         "📊 <b>Статистика</b>\n\n"
         f"👥 Людей в боте: <b>{active}</b>\n"
         f"🚫 Заблокировали бота: <b>{blocked}</b>\n"
         f"📁 Всего запускали: <b>{total}</b>\n"
-        f"🎂 Указали день рождения: <b>{with_bday}</b>\n\n"
+        f"🎂 Указали день рождения: <b>{with_bday}</b>\n"
+        f"⛔ В бане: <b>{banned_n}</b>\n\n"
         f"📩 Заявок на рассмотрении: <b>{pending}</b>\n\n"
         "✉️ Чтобы написать человеку, отправь ID на первой строке, а текст со второй.",
         reply_markup=main_keyboard(True)
@@ -1121,6 +1149,163 @@ async def show_queue(message: Message, state: FSMContext):
 
 
 # ==================================================
+# БАН ПОЛЬЗОВАТЕЛЕЙ (ТОЛЬКО АДМИН)
+# /ban ID или @юзернейм [причина]   /unban ID или @юзернейм   /banlist
+# ==================================================
+
+async def set_banned(user_id: int, value: bool, reason: str = ""):
+    users = await load_users()
+    uid_str = str(user_id)
+    rec = users.get(uid_str)
+    if rec is None:
+        rec = {"user_id": user_id, "username": "", "full_name": "", "status": "active"}
+        users[uid_str] = rec
+    if value:
+        rec["banned"] = True
+        if reason:
+            rec["ban_reason"] = reason
+    else:
+        rec.pop("banned", None)
+        rec.pop("ban_reason", None)
+    await save_users(users)
+
+
+async def remove_user_requests(user_id: int) -> int:
+    """Удаляет все висящие заявки пользователя. Возвращает, сколько удалено."""
+    suggestions = await load_suggestions()
+    keys = [k for k, v in suggestions.items() if v.get("user_id") == user_id]
+    for k in keys:
+        del suggestions[k]
+    if keys:
+        await save_suggestions(suggestions)
+    return len(keys)
+
+
+async def resolve_user_arg(arg: str):
+    """ID или @юзернейм -> ID пользователя (или None, если не нашли)."""
+    arg = arg.strip()
+    if arg.isdigit():
+        return int(arg)
+    name = arg.lstrip("@")
+    if re.fullmatch(r"[A-Za-z0-9_]{3,32}", name):
+        uid_str, rec = await find_user_by_username(name)
+        if rec:
+            return int(uid_str)
+    return None
+
+
+@dp.message(Command("ban"), F.from_user.id == ADMIN_ID)
+async def cmd_ban(message: Message, command: CommandObject, state: FSMContext):
+    await state.clear()
+    args = (command.args or "").strip()
+    if not args:
+        await message.answer("Формат: <code>/ban ID</code> или <code>/ban @юзернейм причина</code>")
+        return
+
+    first, _, reason = args.partition(" ")
+    target_id = await resolve_user_arg(first)
+    if target_id is None:
+        await message.answer("❌ Не нашёл такого пользователя. Укажи ID или @юзернейм из тех, кто запускал бота.")
+        return
+    if target_id == ADMIN_ID:
+        await message.answer("❌ Себя банить нельзя.")
+        return
+
+    await set_banned(target_id, True, reason.strip())
+    removed = await remove_user_requests(target_id)
+    await message.answer(
+        f"🚫 Пользователь {target_id} заблокирован.\n🗑 Удалено его заявок: {removed}\n\n"
+        f"Разбанить: <code>/unban {target_id}</code>"
+    )
+
+
+@dp.message(Command("unban"), F.from_user.id == ADMIN_ID)
+async def cmd_unban(message: Message, command: CommandObject, state: FSMContext):
+    await state.clear()
+    args = (command.args or "").strip()
+    if not args:
+        await message.answer("Формат: <code>/unban ID</code> или <code>/unban @юзернейм</code>")
+        return
+
+    target_id = await resolve_user_arg(args.split()[0])
+    if target_id is None:
+        await message.answer("❌ Не нашёл такого пользователя.")
+        return
+    if not await is_banned(target_id):
+        await message.answer("ℹ️ Этот пользователь и так не в бане.")
+        return
+
+    await set_banned(target_id, False)
+    await message.answer(f"✅ Пользователь {target_id} разблокирован.")
+
+
+@dp.message(Command("banlist"), F.from_user.id == ADMIN_ID)
+async def cmd_banlist(message: Message, state: FSMContext):
+    await state.clear()
+    users = await load_users()
+    rows = [u for u in users.values() if u.get("banned")]
+    if not rows:
+        await message.answer("✅ В бане никого нет.")
+        return
+
+    lines = []
+    for u in rows:
+        name = html.escape(u.get("full_name") or "Без имени")
+        uname = f" (@{html.escape(u['username'])})" if u.get("username") else ""
+        reason = f" — {html.escape(u['ban_reason'])}" if u.get("ban_reason") else ""
+        lines.append(f"{name}{uname}, ID <code>{u.get('user_id')}</code>{reason}")
+
+    text = f"⛔ <b>В бане ({len(lines)}):</b>\n\n" + "\n".join(lines)
+    await message.answer(text[:4000])
+
+
+def ban_confirm_keyboard(request_id, user_id):
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Да, забанить", callback_data=f"ban_yes:{user_id}"),
+        InlineKeyboardButton(text="↩️ Назад", callback_data=f"ban_no:{request_id}:{user_id}")
+    ]])
+
+
+@dp.callback_query(F.data.startswith("ban_ask:"))
+async def ban_ask(callback: CallbackQuery):
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("⛔ Нет доступа!", show_alert=True)
+        return
+    _, request_id, user_id = callback.data.split(":")
+    await callback.message.edit_reply_markup(reply_markup=ban_confirm_keyboard(request_id, user_id))
+    await callback.answer("Забанить автора этой заявки?")
+
+
+@dp.callback_query(F.data.startswith("ban_no:"))
+async def ban_no(callback: CallbackQuery):
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("⛔ Нет доступа!", show_alert=True)
+        return
+    _, request_id, user_id = callback.data.split(":")
+    await callback.message.edit_reply_markup(reply_markup=admin_keyboard(request_id, int(user_id)))
+    await callback.answer("Отменено.")
+
+
+@dp.callback_query(F.data.startswith("ban_yes:"))
+async def ban_yes(callback: CallbackQuery):
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("⛔ Нет доступа!", show_alert=True)
+        return
+    user_id = int(callback.data.split(":")[1])
+    await set_banned(user_id, True)
+    removed = await remove_user_requests(user_id)
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except TelegramAPIError:
+        pass
+    await callback.message.answer(
+        f"🚫 Автор заявки заблокирован. Удалено его заявок: {removed}.\n"
+        "Список забаненных и разбан: /banlist, /unban"
+    )
+    await callback.answer()
+
+
+# ==================================================
 # РАССЫЛКА ДЛЯ АДМИНА
 # ==================================================
 
@@ -1168,7 +1353,7 @@ async def broadcast_execute(callback: CallbackQuery, state: FSMContext):
     users = await load_users()
     delivered, failed = 0, 0
     for uid_str, user_info in users.items():
-        if user_info.get("status") == "blocked":
+        if user_info.get("status") == "blocked" or user_info.get("banned"):
             continue
         try:
             await bot.copy_message(chat_id=user_info["user_id"], from_chat_id=from_chat_id, message_id=msg_id)
@@ -1812,10 +1997,25 @@ async def write_author_send(message: Message, state: FSMContext):
 
 
 # ==================================================
+# РЕЖИМ ГРУППЫ (отдельный файл group.py)
+# В группах бот отвечает только на команды, без клавиатур.
+# ==================================================
+
+dp.include_router(group_mode.create_group_router(bot, is_subscribed, ADMIN_ID, CHANNEL_URL))
+
+
+# ==================================================
 # ЗАПУСК
 # ==================================================
 
 async def main():
+    try:
+        me = await bot.get_me()
+        group_mode.set_bot_username(me.username)
+        await group_mode.setup_group_commands(bot)
+    except Exception as e:
+        logging.warning(f"Не удалось настроить команды для групп: {e}")
+
     # Скачиваем актуальные файлы с GitHub при старте (защита от сброса на Render при сне)
     await download_file_from_github(GITHUB_USERS_FILE)
     await download_file_from_github(GITHUB_SUGGESTIONS_FILE)
