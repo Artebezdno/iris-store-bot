@@ -794,9 +794,9 @@ async def add_request_admin(message: Message):
     admins = await load_extra_admins()
     admins[str(target_id)] = {"active": True, "role": "requests", "added_by": ADMIN_ID, "added_at": datetime.now(timezone.utc).isoformat()}
     await save_extra_admins(admins)
-    await message.answer(f"✅ Администратор заявок добавлен.\nID: <code>{target_id}</code>\nПрава: только принять/отклонить заявки.")
+    await message.answer(f"✅ Администратор заявок добавлен.\nID: <code>{target_id}</code>\nПрава: принимать, отклонять и редактировать новые заявки. Уже опубликованные посты повторно редактирует только главный администратор.")
     try:
-        await bot.send_message(target_id, "✅ Тебе выданы права администратора заявок. Ты можешь только принимать или отклонять заявки.")
+        await bot.send_message(target_id, "✅ Тебе выданы права администратора заявок. Ты можешь принимать, отклонять и редактировать новые заявки. Уже опубликованные посты повторно редактирует только главный администратор.")
     except TelegramAPIError:
         await message.answer("ℹ️ Пользователь ещё не запускал бота или запретил сообщения. Пусть сначала нажмёт /start.")
 
@@ -1661,6 +1661,7 @@ async def accept_post(callback: CallbackQuery):
             current["processed_by"] = callback.from_user.id
             current["processed_at"] = datetime.now(timezone.utc).isoformat()
             current["post_link"] = post_link
+            current["channel_message_id"] = sent_message.message_id
             current.pop("processing_admin_id", None)
             await save_suggestions(suggestions)
 
@@ -1689,21 +1690,39 @@ async def edit_post_prep(callback: CallbackQuery, state: FSMContext):
         return
 
     request_id = callback.data.split(":")[1]
+    is_main_admin = callback.from_user.id == ADMIN_ID
+
     async with request_action_lock:
         suggestions = await load_suggestions()
         request = suggestions.get(request_id)
-        if not request or request.get("status", "pending") != "pending":
+        if not request:
+            await callback.answer("⚠️ Заявка не найдена.", show_alert=True)
+            return
+
+        current_status = request.get("status", "pending")
+        if current_status == "published" and is_main_admin:
+            request["status_before_edit"] = "published"
+            request["status"] = "editing_published"
+        elif current_status == "pending":
+            request["status_before_edit"] = "pending"
+            request["status"] = "editing"
+        else:
             await callback.answer("⚠️ Заявка уже обрабатывается или завершена.", show_alert=True)
             return
-        request["status"] = "editing"
+
         request["processing_admin_id"] = callback.from_user.id
         request["updated_at"] = datetime.now(timezone.utc).isoformat()
         await save_suggestions(suggestions)
 
     await state.set_state(AdminStates.waiting_edit_text)
     await state.update_data(request_id=request_id)
-
-    await callback.message.answer(f"✏️ Редактирование заявки №{request_id}\n\nОтправь новый текст (или подпись):")
+    prompt = (
+        f"✏️ Повторное редактирование опубликованного поста №{request_id}\\n\\n"
+        "Отправь новый текст или подпись. Пост в канале будет обновлён на месте."
+        if current_status == "published"
+        else f"✏️ Редактирование заявки №{request_id}\\n\\nОтправь новый текст (или подпись):"
+    )
+    await callback.message.answer(prompt + "\\n\\nДля отмены отправь /cancel.")
     await callback.answer("Ожидаю текст.")
 
 
@@ -1714,13 +1733,14 @@ async def cancel_edit_post(message: Message, state: FSMContext):
     async with request_action_lock:
         suggestions = await load_suggestions()
         request = suggestions.get(request_id)
-        if request and request.get("status") == "editing" and request.get("processing_admin_id") == message.from_user.id:
-            request["status"] = "pending"
+        if request and request.get("processing_admin_id") == message.from_user.id and request.get("status") in ("editing", "editing_published"):
+            previous_status = request.pop("status_before_edit", "pending")
+            request["status"] = previous_status
             request.pop("processing_admin_id", None)
             request["updated_at"] = datetime.now(timezone.utc).isoformat()
             await save_suggestions(suggestions)
     await state.clear()
-    await message.answer(f"↩️ Редактирование заявки №{request_id} отменено. Она снова ожидает обработки.")
+    await message.answer(f"↩️ Редактирование заявки №{request_id} отменено.")
 
 
 @main_router.message(AdminStates.waiting_edit_text)
@@ -1737,8 +1757,13 @@ async def save_edited_post(message: Message, state: FSMContext):
     async with request_action_lock:
         suggestions = await load_suggestions()
         request = suggestions.get(request_id)
-        if not request or request.get("status") != "editing" or request.get("processing_admin_id") != message.from_user.id:
+        if not request or request.get("processing_admin_id") != message.from_user.id or request.get("status") not in ("editing", "editing_published"):
             await message.answer("⚠️ Заявка больше не закреплена за тобой.")
+            await state.clear()
+            return
+        editing_published = request.get("status") == "editing_published"
+        if editing_published and message.from_user.id != ADMIN_ID:
+            await message.answer("⛔ Только главный администратор может менять уже опубликованный пост.")
             await state.clear()
             return
         if request["post_type"] == "text":
@@ -1748,20 +1773,42 @@ async def save_edited_post(message: Message, state: FSMContext):
         await save_suggestions(suggestions)
 
     try:
-        sent_message = await publish_post(request)
-        channel_username = CHANNEL_ID.replace("@", "")
-        post_link = f"https://t.me/{channel_username}/{sent_message.message_id}"
+        if editing_published:
+            channel_message_id = request.get("channel_message_id")
+            if not channel_message_id and request.get("post_link"):
+                channel_message_id = int(request["post_link"].rstrip("/").split("/")[-1])
+            if not channel_message_id:
+                raise RuntimeError("Не найден ID опубликованного сообщения в канале.")
+            author = author_link(request["user_id"], request["author_name"]) if not request["is_anon"] else None
+            if request["post_type"] == "text":
+                txt = html.escape(request["post_text"])
+                final_text = f"{txt}\\n\\n👤: {author}" if author else txt
+                await bot.edit_message_text(chat_id=CHANNEL_ID, message_id=channel_message_id, text=final_text)
+            elif request["post_type"] in ("photo", "video"):
+                cap = html.escape(request["post_caption"])
+                final_caption = f"{cap}\\n\\n👤: {author}" if cap and author else (cap or (f"👤: {author}" if author else None))
+                await bot.edit_message_caption(chat_id=CHANNEL_ID, message_id=channel_message_id, caption=final_caption)
+            else:
+                raise RuntimeError("Этот тип публикации нельзя отредактировать на месте.")
+            post_link = request.get("post_link")
+            sent_message_id = channel_message_id
+        else:
+            sent_message = await publish_post(request)
+            channel_username = CHANNEL_ID.replace("@", "")
+            post_link = f"https://t.me/{channel_username}/{sent_message.message_id}"
+            sent_message_id = sent_message.message_id
     except Exception as e:
-        logging.exception(f"Ошибка публикации отредактированного поста {request_id}: {e}")
+        logging.exception(f"Ошибка редактирования поста {request_id}: {e}")
         async with request_action_lock:
             suggestions = await load_suggestions()
             current = suggestions.get(request_id)
-            if current and current.get("status") == "editing" and current.get("processing_admin_id") == message.from_user.id:
-                current["status"] = "pending"
+            if current and current.get("processing_admin_id") == message.from_user.id:
+                previous_status = current.pop("status_before_edit", "pending")
+                current["status"] = previous_status
                 current.pop("processing_admin_id", None)
                 current["last_error"] = str(e)[:500]
                 await save_suggestions(suggestions)
-        await message.answer("❌ Ошибка публикации. Заявка возвращена в ожидание.")
+        await message.answer("❌ Не удалось обновить пост. Его статус восстановлен.")
         await state.clear()
         return
 
@@ -1773,11 +1820,20 @@ async def save_edited_post(message: Message, state: FSMContext):
             current["processed_by"] = message.from_user.id
             current["processed_at"] = datetime.now(timezone.utc).isoformat()
             current["post_link"] = post_link
+            current["channel_message_id"] = sent_message_id
+            current.pop("status_before_edit", None)
             current.pop("processing_admin_id", None)
             await save_suggestions(suggestions)
 
-    await message.answer(f"✅ Заявка №{request_id} отредактирована и опубликована!", reply_markup=ReplyKeyboardRemove())
-    await notify_user(request["user_id"], f"🔥 Твою историю (после правок) опубликовали!\nПосмотреть можно здесь: {post_link}")
+    action_text = "обновлён" if editing_published else "отредактирован и опубликован"
+    await message.answer(f"✅ Пост №{request_id} {action_text}!", reply_markup=ReplyKeyboardRemove())
+    for admin_id in await get_request_admin_ids():
+        if admin_id != message.from_user.id:
+            try:
+                await bot.send_message(admin_id, f"ℹ️ Пост №{request_id} {action_text} администратором <code>{message.from_user.id}</code>.")
+            except TelegramAPIError:
+                pass
+    await notify_user(request["user_id"], f"🔥 Твою историю опубликовали или обновили!\\nПосмотреть можно здесь: {post_link}")
     await state.clear()
 
 
