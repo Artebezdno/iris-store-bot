@@ -59,6 +59,13 @@ GITHUB_REPO = os.getenv("GITHUB_REPO", "").strip()
 GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main").strip()
 GITHUB_USERS_FILE = os.getenv("GITHUB_USERS_FILE", "data/users.json").strip()
 GITHUB_SUGGESTIONS_FILE = os.getenv("GITHUB_SUGGESTIONS_FILE", "data/suggestions.json").strip()
+GITHUB_ADMINS_FILE = os.getenv("GITHUB_ADMINS_FILE", "data/admins.json").strip()
+
+# ID дополнительных администраторов (главный ADMIN_ID всегда имеет полный доступ)
+SECONDARY_ADMIN_IDS = set()
+
+def is_request_admin(user_id: int) -> bool:
+    return user_id == ADMIN_ID or user_id in SECONDARY_ADMIN_IDS
 
 if not BOT_TOKEN:
     raise RuntimeError("Не найден BOT_TOKEN. Добавь токен в Environment Render.")
@@ -182,6 +189,30 @@ async def save_suggestions(suggestions_data: dict):
         with open(GITHUB_SUGGESTIONS_FILE, "w", encoding="utf-8") as f:
             json.dump(suggestions_data, f, ensure_ascii=False, indent=4)
     asyncio.create_task(sync_file_to_github(GITHUB_SUGGESTIONS_FILE, "Auto-sync suggestions.json"))
+
+
+async def load_secondary_admins():
+    global SECONDARY_ADMIN_IDS
+    ensure_file(GITHUB_ADMINS_FILE)
+    try:
+        with open(GITHUB_ADMINS_FILE, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        if isinstance(raw, list):
+            SECONDARY_ADMIN_IDS = {int(x) for x in raw if str(x).isdigit() and int(x) != ADMIN_ID}
+        elif isinstance(raw, dict):
+            SECONDARY_ADMIN_IDS = {int(x) for x in raw.get("admins", []) if str(x).isdigit() and int(x) != ADMIN_ID}
+        else:
+            SECONDARY_ADMIN_IDS = set()
+    except Exception:
+        logging.exception("Не удалось загрузить список дополнительных администраторов")
+        SECONDARY_ADMIN_IDS = set()
+
+
+async def save_secondary_admins():
+    ensure_file(GITHUB_ADMINS_FILE)
+    with open(GITHUB_ADMINS_FILE, "w", encoding="utf-8") as f:
+        json.dump(sorted(SECONDARY_ADMIN_IDS), f, ensure_ascii=False, indent=4)
+    asyncio.create_task(sync_file_to_github(GITHUB_ADMINS_FILE, "Auto-sync admins.json"))
 
 
 def get_request(request_id):
@@ -309,6 +340,7 @@ async def github_sync_background_loop():
         await asyncio.sleep(300)
         await sync_file_to_github(GITHUB_USERS_FILE, "Periodic sync users.json")
         await sync_file_to_github(GITHUB_SUGGESTIONS_FILE, "Periodic sync suggestions.json")
+        await sync_file_to_github(GITHUB_ADMINS_FILE, "Periodic sync admins.json")
 
 
 # ==================================================
@@ -750,10 +782,10 @@ def broadcast_confirm_keyboard():
 
 
 def clean_post_text(value):
-    """Исправляет буквальные \n в старых сохранённых заявках."""
+    """Исправляет буквальные \\n в старых сохранённых заявках."""
     if not isinstance(value, str):
         return ""
-    return value.replace("\\r\n", "\n").replace("\n", "\n").replace("\\r", "\n")
+    return value.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\r", "\n")
 
 def author_link(user_id, name):
     return f'<a href="tg://user?id={user_id}">{html.escape(name)}</a>'
@@ -1092,6 +1124,64 @@ async def show_stats(message: Message, state: FSMContext):
 
 
 # ==================================================
+# УПРАВЛЕНИЕ ВТОРЫМ АДМИНИСТРАТОРОМ (ТОЛЬКО ГЛАВНЫЙ АДМИН)
+# Использование: /addadmin ID, /removeadmin ID
+# Также поддерживаются: «админ ID» и «снять админа ID».
+# ==================================================
+
+@main_router.message(Command("addadmin"))
+@main_router.message(F.text.regexp(r"^админ\s+\d+$", flags=re.IGNORECASE))
+async def add_secondary_admin(message: Message, command: CommandObject = None):
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("⛔ Добавлять администраторов может только главный администратор.")
+        return
+    raw_id = command.args.strip() if command and command.args else ""
+    if not raw_id and message.text:
+        match = re.search(r"(\d+)$", message.text.strip())
+        raw_id = match.group(1) if match else ""
+    if not raw_id.isdigit():
+        await message.answer("Укажи ID: /addadmin 123456789")
+        return
+    target_id = int(raw_id)
+    if target_id == ADMIN_ID:
+        await message.answer("Это главный администратор.")
+        return
+    SECONDARY_ADMIN_IDS.add(target_id)
+    await save_secondary_admins()
+    await message.answer(f"✅ Администратор {target_id} добавлен. Новые заявки будут приходить ему.")
+
+
+@main_router.message(Command("removeadmin"))
+@main_router.message(F.text.regexp(r"^снять\s+админа\s+\d+$", flags=re.IGNORECASE))
+async def remove_secondary_admin(message: Message, command: CommandObject = None):
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("⛔ Снимать администраторов может только главный администратор.")
+        return
+    raw_id = command.args.strip() if command and command.args else ""
+    if not raw_id and message.text:
+        match = re.search(r"(\d+)$", message.text.strip())
+        raw_id = match.group(1) if match else ""
+    if not raw_id.isdigit():
+        await message.answer("Укажи ID: /removeadmin 123456789")
+        return
+    target_id = int(raw_id)
+    if target_id not in SECONDARY_ADMIN_IDS:
+        await message.answer("Этот пользователь не является вторым администратором.")
+        return
+    SECONDARY_ADMIN_IDS.discard(target_id)
+    await save_secondary_admins()
+    await message.answer(f"✅ Администратор {target_id} снят. Новые заявки ему приходить не будут.")
+
+
+@main_router.message(Command("admins"))
+async def list_secondary_admins(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    ids = sorted(SECONDARY_ADMIN_IDS)
+    await message.answer("👑 Главный администратор: " + str(ADMIN_ID) + "\n" + ("\n".join(map(str, ids)) if ids else "Дополнительных администраторов нет."))
+
+
+# ==================================================
 # ОЧЕРЕДЬ ЗАЯВОК ДЛЯ АДМИНА
 # ==================================================
 
@@ -1099,47 +1189,45 @@ QUEUE_SHOW_MAX = 20
 
 
 async def send_request_card(req: dict):
-    """Отправляет админу заявку с содержимым и кнопками управления."""
+    """Отправляет заявку всем администраторам с кнопками управления."""
     request_id = req["id"]
     kb = admin_keyboard(request_id, req["user_id"])
     anon_status = "🕶 Анонимно" if req.get("is_anon") else "👤 С автором"
     ptype = req.get("post_type")
 
-    if ptype == "text":
-        text = clean_post_text(req.get("post_text", ""))
-        await bot.send_message(
-            ADMIN_ID,
-            f"📩 Заявка №{request_id} ({anon_status})\n\n📝 Текст:\n{html.escape(text)}",
-            reply_markup=kb
-        )
-    elif ptype in ("photo", "video"):
-        caption = clean_post_text(req.get("post_caption", ""))
-        card_caption = f"📩 Заявка №{request_id} ({anon_status})"
-        if caption:
-            card_caption += f"\n\n📝 Подпись автора:\n{html.escape(caption)}"
-        if len(card_caption) <= 1024:
-            if ptype == "photo":
-                await bot.send_photo(ADMIN_ID, photo=req["file_id"], caption=card_caption, reply_markup=kb)
-            else:
-                await bot.send_video(ADMIN_ID, video=req["file_id"], caption=card_caption, reply_markup=kb)
-        else:
-            if ptype == "photo":
-                await bot.send_photo(ADMIN_ID, photo=req["file_id"])
-            else:
-                await bot.send_video(ADMIN_ID, video=req["file_id"])
-            await bot.send_message(ADMIN_ID, card_caption, reply_markup=kb)
-    elif ptype == "sticker":
-        await bot.send_sticker(ADMIN_ID, sticker=req["file_id"])
-        await bot.send_message(
-            ADMIN_ID,
-            f"📩 Заявка №{request_id} (Стикер | {anon_status})",
-            reply_markup=kb
-        )
+    for admin_id in [ADMIN_ID, *sorted(SECONDARY_ADMIN_IDS)]:
+        try:
+            if ptype == "text":
+                text = clean_post_text(req.get("post_text", ""))
+                await bot.send_message(admin_id, f"📩 Заявка №{request_id} ({anon_status})\n\n📝 Текст:\n{html.escape(text)}", reply_markup=kb)
+            elif ptype in ("photo", "video"):
+                caption = clean_post_text(req.get("post_caption", ""))
+                card_caption = f"📩 Заявка №{request_id} ({anon_status})"
+                if caption:
+                    card_caption += f"\n\n📝 Подпись автора:\n{html.escape(caption)}"
+                if len(card_caption) <= 1024:
+                    if ptype == "photo":
+                        await bot.send_photo(admin_id, photo=req["file_id"], caption=card_caption, reply_markup=kb)
+                    else:
+                        await bot.send_video(admin_id, video=req["file_id"], caption=card_caption, reply_markup=kb)
+                else:
+                    if ptype == "photo":
+                        await bot.send_photo(admin_id, photo=req["file_id"])
+                    else:
+                        await bot.send_video(admin_id, video=req["file_id"])
+                    await bot.send_message(admin_id, card_caption, reply_markup=kb)
+            elif ptype == "sticker":
+                await bot.send_sticker(admin_id, sticker=req["file_id"])
+                await bot.send_message(admin_id, f"📩 Заявка №{request_id} (Стикер | {anon_status})", reply_markup=kb)
+        except Exception as e:
+            logging.warning(f"Не удалось отправить заявку №{request_id} админу {admin_id}: {e}")
 
 
-@main_router.message(Command("queue"), F.from_user.id == ADMIN_ID)
-@main_router.message(F.text == "📋 Заявки", F.from_user.id == ADMIN_ID)
+@main_router.message(Command("queue"))
+@main_router.message(F.text == "📋 Заявки")
 async def show_queue(message: Message, state: FSMContext):
+    if not is_request_admin(message.from_user.id):
+        return
     await state.clear()
     suggestions = await load_suggestions()
 
@@ -1464,31 +1552,39 @@ async def process_anon_choice(callback: CallbackQuery, state: FSMContext):
 
     anon_status = "🕶 Анонимно" if is_anon else "👤 С автором"
     try:
-        if data["post_type"] == "text":
-            await bot.send_message(ADMIN_ID, f"📩 Новая заявка №{request_id} ({anon_status})\n\n📝 Текст:\n{html.escape(data['post_text'])}", reply_markup=admin_keyboard(request_id, data["user_id"]))
-        elif data["post_type"] == "photo":
-            preview_caption = f"📩 Новая заявка №{request_id} ({anon_status})"
-            media_caption = clean_post_text(data.get("post_caption", ""))
-            if media_caption:
-                preview_caption += f"\n\n📝 Подпись автора:\n{html.escape(media_caption)}"
-            if len(preview_caption) <= 1024:
-                await bot.send_photo(ADMIN_ID, photo=data["file_id"], caption=preview_caption, reply_markup=admin_keyboard(request_id, data["user_id"]))
-            else:
-                await bot.send_photo(ADMIN_ID, photo=data["file_id"])
-                await bot.send_message(ADMIN_ID, preview_caption, reply_markup=admin_keyboard(request_id, data["user_id"]))
-        elif data["post_type"] == "video":
-            preview_caption = f"📩 Новая заявка №{request_id} ({anon_status})"
-            media_caption = clean_post_text(data.get("post_caption", ""))
-            if media_caption:
-                preview_caption += f"\n\n📝 Подпись автора:\n{html.escape(media_caption)}"
-            if len(preview_caption) <= 1024:
-                await bot.send_video(ADMIN_ID, video=data["file_id"], caption=preview_caption, reply_markup=admin_keyboard(request_id, data["user_id"]))
-            else:
-                await bot.send_video(ADMIN_ID, video=data["file_id"])
-                await bot.send_message(ADMIN_ID, preview_caption, reply_markup=admin_keyboard(request_id, data["user_id"]))
-        elif data["post_type"] == "sticker":
-            await bot.send_sticker(ADMIN_ID, sticker=data["file_id"])
-            await bot.send_message(ADMIN_ID, f"📩 Новая заявка №{request_id} (Стикер | {anon_status})", reply_markup=admin_keyboard(request_id, data["user_id"]))
+        delivered = 0
+        for admin_id in [ADMIN_ID, *sorted(SECONDARY_ADMIN_IDS)]:
+            try:
+                if data["post_type"] == "text":
+                    await bot.send_message(admin_id, f"📩 Новая заявка №{request_id} ({anon_status})\n\n📝 Текст:\n{html.escape(data['post_text'])}", reply_markup=admin_keyboard(request_id, data["user_id"]))
+                elif data["post_type"] == "photo":
+                    preview_caption = f"📩 Новая заявка №{request_id} ({anon_status})"
+                    media_caption = clean_post_text(data.get("post_caption", ""))
+                    if media_caption:
+                        preview_caption += f"\n\n📝 Подпись автора:\n{html.escape(media_caption)}"
+                    if len(preview_caption) <= 1024:
+                        await bot.send_photo(admin_id, photo=data["file_id"], caption=preview_caption, reply_markup=admin_keyboard(request_id, data["user_id"]))
+                    else:
+                        await bot.send_photo(admin_id, photo=data["file_id"])
+                        await bot.send_message(admin_id, preview_caption, reply_markup=admin_keyboard(request_id, data["user_id"]))
+                elif data["post_type"] == "video":
+                    preview_caption = f"📩 Новая заявка №{request_id} ({anon_status})"
+                    media_caption = clean_post_text(data.get("post_caption", ""))
+                    if media_caption:
+                        preview_caption += f"\n\n📝 Подпись автора:\n{html.escape(media_caption)}"
+                    if len(preview_caption) <= 1024:
+                        await bot.send_video(admin_id, video=data["file_id"], caption=preview_caption, reply_markup=admin_keyboard(request_id, data["user_id"]))
+                    else:
+                        await bot.send_video(admin_id, video=data["file_id"])
+                        await bot.send_message(admin_id, preview_caption, reply_markup=admin_keyboard(request_id, data["user_id"]))
+                elif data["post_type"] == "sticker":
+                    await bot.send_sticker(admin_id, sticker=data["file_id"])
+                    await bot.send_message(admin_id, f"📩 Новая заявка №{request_id} (Стикер | {anon_status})", reply_markup=admin_keyboard(request_id, data["user_id"]))
+                delivered += 1
+            except Exception as admin_error:
+                logging.warning(f"Не удалось отправить заявку №{request_id} админу {admin_id}: {admin_error}")
+        if delivered == 0:
+            raise RuntimeError("Не удалось доставить заявку ни одному администратору")
 
         await callback.message.edit_text("✅ Твой пост отправлен администратору!")
         await callback.message.answer("Главное меню:", reply_markup=main_keyboard(False))
@@ -1540,7 +1636,7 @@ async def publish_post(request):
 
 @main_router.callback_query(F.data.startswith("accept:"))
 async def accept_post(callback: CallbackQuery):
-    if callback.from_user.id != ADMIN_ID:
+    if not is_request_admin(callback.from_user.id):
         await callback.answer("⛔ Нет доступа!", show_alert=True)
         return
     request_id = callback.data.split(":")[1]
@@ -1581,7 +1677,7 @@ async def accept_post(callback: CallbackQuery):
 
 @main_router.callback_query(F.data.startswith("edit_prep:"))
 async def edit_post_prep(callback: CallbackQuery, state: FSMContext):
-    if callback.from_user.id != ADMIN_ID:
+    if not is_request_admin(callback.from_user.id):
         await callback.answer("⛔ Нет доступа!", show_alert=True)
         return
 
@@ -1602,7 +1698,7 @@ async def edit_post_prep(callback: CallbackQuery, state: FSMContext):
 
 @main_router.message(AdminStates.waiting_edit_text)
 async def save_edited_post(message: Message, state: FSMContext):
-    if message.from_user.id != ADMIN_ID:
+    if not is_request_admin(message.from_user.id):
         return
 
     new_text = message.text or message.caption
@@ -1654,7 +1750,7 @@ async def save_edited_post(message: Message, state: FSMContext):
 
 @main_router.callback_query(F.data.startswith("reject:"))
 async def reject_post(callback: CallbackQuery, state: FSMContext):
-    if callback.from_user.id != ADMIN_ID:
+    if not is_request_admin(callback.from_user.id):
         await callback.answer("⛔ Нет доступа!", show_alert=True)
         return
     request_id = callback.data.split(":")[1]
@@ -1672,7 +1768,7 @@ async def reject_post(callback: CallbackQuery, state: FSMContext):
 
 @main_router.message(AdminStates.waiting_reason)
 async def reject_reason(message: Message, state: FSMContext):
-    if message.from_user.id != ADMIN_ID:
+    if not is_request_admin(message.from_user.id):
         return
     if not message.text:
         await message.answer("❌ Отправь причину текстом.")
@@ -2054,9 +2150,12 @@ async def main():
     # Скачиваем актуальные файлы с GitHub при старте (защита от сброса на Render при сне)
     await download_file_from_github(GITHUB_USERS_FILE)
     await download_file_from_github(GITHUB_SUGGESTIONS_FILE)
+    await download_file_from_github(GITHUB_ADMINS_FILE)
+    await load_secondary_admins()
 
     ensure_file(GITHUB_USERS_FILE)
     ensure_file(GITHUB_SUGGESTIONS_FILE)
+    ensure_file(GITHUB_ADMINS_FILE)
     asyncio.create_task(github_sync_background_loop())
     asyncio.create_task(self_ping_loop())
     asyncio.create_task(birthday_loop())
