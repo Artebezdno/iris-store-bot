@@ -750,10 +750,10 @@ def broadcast_confirm_keyboard():
 
 
 def clean_post_text(value):
-    """Исправляет буквальные \\n в старых сохранённых заявках."""
+    """Исправляет буквальные \n в старых сохранённых заявках."""
     if not isinstance(value, str):
         return ""
-    return value.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\r", "\n")
+    return value.replace("\\r\n", "\n").replace("\n", "\n").replace("\\r", "\n")
 
 def author_link(user_id, name):
     return f'<a href="tg://user?id={user_id}">{html.escape(name)}</a>'
@@ -1109,14 +1109,14 @@ async def send_request_card(req: dict):
         text = clean_post_text(req.get("post_text", ""))
         await bot.send_message(
             ADMIN_ID,
-            f"📩 Заявка №{request_id} ({anon_status})\\n\\n📝 Текст:\\n{html.escape(text)}",
+            f"📩 Заявка №{request_id} ({anon_status})\n\n📝 Текст:\n{html.escape(text)}",
             reply_markup=kb
         )
     elif ptype in ("photo", "video"):
         caption = clean_post_text(req.get("post_caption", ""))
         card_caption = f"📩 Заявка №{request_id} ({anon_status})"
         if caption:
-            card_caption += f"\\n\\n📝 Подпись автора:\\n{html.escape(caption)}"
+            card_caption += f"\n\n📝 Подпись автора:\n{html.escape(caption)}"
         if len(card_caption) <= 1024:
             if ptype == "photo":
                 await bot.send_photo(ADMIN_ID, photo=req["file_id"], caption=card_caption, reply_markup=kb)
@@ -1470,7 +1470,7 @@ async def process_anon_choice(callback: CallbackQuery, state: FSMContext):
             preview_caption = f"📩 Новая заявка №{request_id} ({anon_status})"
             media_caption = clean_post_text(data.get("post_caption", ""))
             if media_caption:
-                preview_caption += f"\\n\\n📝 Подпись автора:\\n{html.escape(media_caption)}"
+                preview_caption += f"\n\n📝 Подпись автора:\n{html.escape(media_caption)}"
             if len(preview_caption) <= 1024:
                 await bot.send_photo(ADMIN_ID, photo=data["file_id"], caption=preview_caption, reply_markup=admin_keyboard(request_id, data["user_id"]))
             else:
@@ -1480,7 +1480,7 @@ async def process_anon_choice(callback: CallbackQuery, state: FSMContext):
             preview_caption = f"📩 Новая заявка №{request_id} ({anon_status})"
             media_caption = clean_post_text(data.get("post_caption", ""))
             if media_caption:
-                preview_caption += f"\\n\\n📝 Подпись автора:\\n{html.escape(media_caption)}"
+                preview_caption += f"\n\n📝 Подпись автора:\n{html.escape(media_caption)}"
             if len(preview_caption) <= 1024:
                 await bot.send_video(ADMIN_ID, video=data["file_id"], caption=preview_caption, reply_markup=admin_keyboard(request_id, data["user_id"]))
             else:
