@@ -31,5 +31,17 @@
         "processed_at": "2026-12-01T19:16:48.934354+00:00",
         "post_link": "https://t.me/zapillspost/260",
         "channel_message_id": 260
+    },
+    "1796152951150": {
+        "id": "1796152951150",
+        "user_id": 7837011810,
+        "author_name": "Артем",
+        "username": "Artemwesh",
+        "status": "pending",
+        "post_text": "",
+        "post_caption": "Проверка",
+        "post_type": "photo",
+        "file_id": "AgACAgIAAxkBAAIRbWsPHnafkFkzjFAq8NZ34vAlwmVAAAL-Lmsbwi15SJDOLeNarCKhAQADAgADeQADPQQ",
+        "is_anon": 0
     }
 }
