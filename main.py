@@ -823,7 +823,8 @@ async def remove_request_admin(message: Message):
 def secondary_admin_keyboard(request_id):
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="✅ Принять", callback_data=f"accept:{request_id}"),
-         InlineKeyboardButton(text="❌ Отклонить", callback_data=f"reject:{request_id}")]
+         InlineKeyboardButton(text="✏️ Редактировать", callback_data=f"edit_prep:{request_id}")],
+        [InlineKeyboardButton(text="❌ Отклонить", callback_data=f"reject:{request_id}")]
     ])
 
 
@@ -1544,9 +1545,23 @@ async def process_anon_choice(callback: CallbackQuery, state: FSMContext):
             if data["post_type"] == "text":
                 await bot.send_message(admin_id, f"📩 Новая заявка №{request_id} ({anon_status})\n\n📝 Текст:\n{html.escape(data['post_text'])}", reply_markup=keyboard)
             elif data["post_type"] == "photo":
-                await bot.send_photo(admin_id, photo=data["file_id"], caption=f"📩 Новая заявка №{request_id} ({anon_status})", reply_markup=keyboard)
+                preview_caption = f"📩 Новая заявка №{request_id} ({anon_status})"
+                if data.get("post_caption"):
+                    preview_caption += f"\\n\\n📝 Подпись автора:\\n{html.escape(data['post_caption'])}"
+                if len(preview_caption) <= 1024:
+                    await bot.send_photo(admin_id, photo=data["file_id"], caption=preview_caption, reply_markup=keyboard)
+                else:
+                    await bot.send_photo(admin_id, photo=data["file_id"])
+                    await bot.send_message(admin_id, preview_caption, reply_markup=keyboard)
             elif data["post_type"] == "video":
-                await bot.send_video(admin_id, video=data["file_id"], caption=f"📩 Новая заявка №{request_id} ({anon_status})", reply_markup=keyboard)
+                preview_caption = f"📩 Новая заявка №{request_id} ({anon_status})"
+                if data.get("post_caption"):
+                    preview_caption += f"\\n\\n📝 Подпись автора:\\n{html.escape(data['post_caption'])}"
+                if len(preview_caption) <= 1024:
+                    await bot.send_video(admin_id, video=data["file_id"], caption=preview_caption, reply_markup=keyboard)
+                else:
+                    await bot.send_video(admin_id, video=data["file_id"])
+                    await bot.send_message(admin_id, preview_caption, reply_markup=keyboard)
             elif data["post_type"] == "sticker":
                 await bot.send_sticker(admin_id, sticker=data["file_id"])
                 await bot.send_message(admin_id, f"📩 Новая заявка №{request_id} (Стикер | {anon_status})", reply_markup=keyboard)
@@ -1669,7 +1684,7 @@ async def accept_post(callback: CallbackQuery):
 
 @main_router.callback_query(F.data.startswith("edit_prep:"))
 async def edit_post_prep(callback: CallbackQuery, state: FSMContext):
-    if callback.from_user.id != ADMIN_ID:
+    if not await is_request_admin(callback.from_user.id):
         await callback.answer("⛔ Нет доступа!", show_alert=True)
         return
 
@@ -1692,9 +1707,25 @@ async def edit_post_prep(callback: CallbackQuery, state: FSMContext):
     await callback.answer("Ожидаю текст.")
 
 
+@main_router.message(AdminStates.waiting_edit_text, Command("cancel"))
+async def cancel_edit_post(message: Message, state: FSMContext):
+    data = await state.get_data()
+    request_id = str(data.get("request_id", ""))
+    async with request_action_lock:
+        suggestions = await load_suggestions()
+        request = suggestions.get(request_id)
+        if request and request.get("status") == "editing" and request.get("processing_admin_id") == message.from_user.id:
+            request["status"] = "pending"
+            request.pop("processing_admin_id", None)
+            request["updated_at"] = datetime.now(timezone.utc).isoformat()
+            await save_suggestions(suggestions)
+    await state.clear()
+    await message.answer(f"↩️ Редактирование заявки №{request_id} отменено. Она снова ожидает обработки.")
+
+
 @main_router.message(AdminStates.waiting_edit_text)
 async def save_edited_post(message: Message, state: FSMContext):
-    if message.from_user.id != ADMIN_ID:
+    if not await is_request_admin(message.from_user.id):
         return
     new_text = message.text or message.caption
     if not new_text:
@@ -1769,6 +1800,12 @@ async def reject_post(callback: CallbackQuery, state: FSMContext):
     await state.update_data(request_id=request_id)
     await callback.message.answer(f"❌ Напиши причину отклонения заявки №{request_id}:")
     await callback.answer()
+
+
+@main_router.message(AdminStates.waiting_reason, Command("cancel"))
+async def cancel_rejection(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer("↩️ Отклонение отменено. Заявка осталась без изменений.")
 
 
 @main_router.message(AdminStates.waiting_reason)
