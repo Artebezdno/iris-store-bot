@@ -14,22 +14,5 @@
         "processed_by": 8787617840,
         "processed_at": "2026-12-01T19:02:14.087341+00:00",
         "post_link": "https://t.me/zapillspost/259"
-    },
-    "1796152565916": {
-        "id": "1796152565916",
-        "user_id": 7837011810,
-        "author_name": "Артем",
-        "username": "Artemwesh",
-        "status": "published",
-        "post_text": "",
-        "post_caption": "Нельзя",
-        "post_type": "photo",
-        "file_id": "AgACAgIAAxkBAAIRWmsPHPT6duduYoUcgSVhMgh3XqvtAALzLmsbwi15SCVCvdgEiG2lAQADAgADbQADPQQ",
-        "is_anon": 0,
-        "updated_at": "2026-12-01T19:16:43.556450+00:00",
-        "processed_by": 7837011810,
-        "processed_at": "2026-12-01T19:16:48.934354+00:00",
-        "post_link": "https://t.me/zapillspost/260",
-        "channel_message_id": 260
     }
 }
