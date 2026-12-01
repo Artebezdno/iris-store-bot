@@ -59,6 +59,7 @@ GITHUB_REPO = os.getenv("GITHUB_REPO", "").strip()
 GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main").strip()
 GITHUB_USERS_FILE = os.getenv("GITHUB_USERS_FILE", "data/users.json").strip()
 GITHUB_SUGGESTIONS_FILE = os.getenv("GITHUB_SUGGESTIONS_FILE", "data/suggestions.json").strip()
+GITHUB_ADMINS_FILE = os.getenv("GITHUB_ADMINS_FILE", "data/admins.json").strip()
 
 if not BOT_TOKEN:
     raise RuntimeError("Не найден BOT_TOKEN. Добавь токен в Environment Render.")
@@ -127,6 +128,8 @@ main_router = Router()  # всё, что работает в личке с бо�
 
 users_file_lock = asyncio.Lock()
 suggestions_file_lock = asyncio.Lock()
+request_action_lock = asyncio.Lock()
+admins_file_lock = asyncio.Lock()
 
 
 # ==================================================
@@ -191,6 +194,50 @@ def get_request(request_id):
             return data.get(str(request_id))
     except Exception:
         return None
+
+
+# ==================================================
+# ДОПОЛНИТЕЛЬНЫЕ АДМИНИСТРАТОРЫ (ТОЛЬКО ЗАЯВКИ)
+# ==================================================
+
+async def load_extra_admins() -> dict:
+    async with admins_file_lock:
+        ensure_file(GITHUB_ADMINS_FILE)
+        try:
+            with open(GITHUB_ADMINS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+
+async def save_extra_admins(data: dict):
+    async with admins_file_lock:
+        ensure_file(GITHUB_ADMINS_FILE)
+        with open(GITHUB_ADMINS_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=4)
+    asyncio.create_task(sync_file_to_github(GITHUB_ADMINS_FILE, "Auto-sync admins.json"))
+
+
+async def is_request_admin(user_id: int) -> bool:
+    if user_id == ADMIN_ID:
+        return True
+    admins = await load_extra_admins()
+    return str(user_id) in admins and admins[str(user_id)].get("active", True) is True
+
+
+async def get_request_admin_ids() -> list[int]:
+    admins = await load_extra_admins()
+    result = [ADMIN_ID]
+    for uid, info in admins.items():
+        if info.get("active", True):
+            try:
+                value = int(uid)
+                if value not in result:
+                    result.append(value)
+            except (TypeError, ValueError):
+                continue
+    return result
 
 
 # ==================================================
@@ -732,6 +779,51 @@ def admin_keyboard(request_id, user_id):
         [InlineKeyboardButton(text="❌ Отклонить", callback_data=f"reject:{request_id}"),
          InlineKeyboardButton(text="✉️ Написать автору", callback_data=f"write_author:{user_id}")],
         [InlineKeyboardButton(text="🚫 Забанить автора", callback_data=f"ban_ask:{request_id}:{user_id}")]
+    ])
+
+
+@main_router.message(F.text.regexp(r"(?i)^админ\s+\d+$"))
+async def add_request_admin(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("⛔ Только главный администратор может выдавать права.")
+        return
+    target_id = int(message.text.split(maxsplit=1)[1])
+    if target_id == ADMIN_ID:
+        await message.answer("Это главный администратор — его не нужно добавлять.")
+        return
+    admins = await load_extra_admins()
+    admins[str(target_id)] = {"active": True, "role": "requests", "added_by": ADMIN_ID, "added_at": datetime.now(timezone.utc).isoformat()}
+    await save_extra_admins(admins)
+    await message.answer(f"✅ Администратор заявок добавлен.\nID: <code>{target_id}</code>\nПрава: только принять/отклонить заявки.")
+    try:
+        await bot.send_message(target_id, "✅ Тебе выданы права администратора заявок. Ты можешь только принимать или отклонять заявки.")
+    except TelegramAPIError:
+        await message.answer("ℹ️ Пользователь ещё не запускал бота или запретил сообщения. Пусть сначала нажмёт /start.")
+
+
+@main_router.message(F.text.regexp(r"(?i)^снять\s+админа\s+\d+$"))
+async def remove_request_admin(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("⛔ Только главный администратор может снимать права.")
+        return
+    target_id = int(message.text.split()[-1])
+    admins = await load_extra_admins()
+    if str(target_id) not in admins:
+        await message.answer("Такого дополнительного администратора нет.")
+        return
+    admins.pop(str(target_id), None)
+    await save_extra_admins(admins)
+    await message.answer(f"✅ Права администратора заявок сняты с ID <code>{target_id}</code>.")
+    try:
+        await bot.send_message(target_id, "ℹ️ Твои права администратора заявок были сняты.")
+    except TelegramAPIError:
+        pass
+
+
+def secondary_admin_keyboard(request_id):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ Принять", callback_data=f"accept:{request_id}"),
+         InlineKeyboardButton(text="❌ Отклонить", callback_data=f"reject:{request_id}")]
     ])
 
 
@@ -1447,15 +1539,17 @@ async def process_anon_choice(callback: CallbackQuery, state: FSMContext):
 
     anon_status = "🕶 Анонимно" if is_anon else "👤 С автором"
     try:
-        if data["post_type"] == "text":
-            await bot.send_message(ADMIN_ID, f"📩 Новая заявка №{request_id} ({anon_status})\n\n📝 Текст:\n{html.escape(data['post_text'])}", reply_markup=admin_keyboard(request_id, data["user_id"]))
-        elif data["post_type"] == "photo":
-            await bot.send_photo(ADMIN_ID, photo=data["file_id"], caption=f"📩 Новая заявка №{request_id} ({anon_status})", reply_markup=admin_keyboard(request_id, data["user_id"]))
-        elif data["post_type"] == "video":
-            await bot.send_video(ADMIN_ID, video=data["file_id"], caption=f"📩 Новая заявка №{request_id} ({anon_status})", reply_markup=admin_keyboard(request_id, data["user_id"]))
-        elif data["post_type"] == "sticker":
-            await bot.send_sticker(ADMIN_ID, sticker=data["file_id"])
-            await bot.send_message(ADMIN_ID, f"📩 Новая заявка №{request_id} (Стикер | {anon_status})", reply_markup=admin_keyboard(request_id, data["user_id"]))
+        for admin_id in await get_request_admin_ids():
+            keyboard = admin_keyboard(request_id, data["user_id"]) if admin_id == ADMIN_ID else secondary_admin_keyboard(request_id)
+            if data["post_type"] == "text":
+                await bot.send_message(admin_id, f"📩 Новая заявка №{request_id} ({anon_status})\n\n📝 Текст:\n{html.escape(data['post_text'])}", reply_markup=keyboard)
+            elif data["post_type"] == "photo":
+                await bot.send_photo(admin_id, photo=data["file_id"], caption=f"📩 Новая заявка №{request_id} ({anon_status})", reply_markup=keyboard)
+            elif data["post_type"] == "video":
+                await bot.send_video(admin_id, video=data["file_id"], caption=f"📩 Новая заявка №{request_id} ({anon_status})", reply_markup=keyboard)
+            elif data["post_type"] == "sticker":
+                await bot.send_sticker(admin_id, sticker=data["file_id"])
+                await bot.send_message(admin_id, f"📩 Новая заявка №{request_id} (Стикер | {anon_status})", reply_markup=keyboard)
 
         await callback.message.edit_text("✅ Твой пост отправлен администратору!")
         await callback.message.answer("Главное меню:", reply_markup=main_keyboard(False))
@@ -1507,39 +1601,66 @@ async def publish_post(request):
 
 @main_router.callback_query(F.data.startswith("accept:"))
 async def accept_post(callback: CallbackQuery):
-    if callback.from_user.id != ADMIN_ID:
+    if not await is_request_admin(callback.from_user.id):
         await callback.answer("⛔ Нет доступа!", show_alert=True)
         return
-    request_id = callback.data.split(":")[1]
-    suggestions = await load_suggestions()
-    request = suggestions.get(request_id)
+    request_id = callback.data.split(":", 1)[1]
 
-    if not request:
-        await callback.message.edit_reply_markup(reply_markup=None)
-        await callback.answer("⚠️ Заявка уже обработана или удалена.", show_alert=True)
-        return
+    # Сначала атомарно резервируем заявку. Повторный клик или второй админ не смогут опубликовать её второй раз.
+    async with request_action_lock:
+        suggestions = await load_suggestions()
+        request = suggestions.get(request_id)
+        if not request:
+            await callback.answer("⚠️ Заявка не найдена.", show_alert=True)
+            return
+        if request.get("status", "pending") != "pending":
+            await callback.answer(f"⚠️ Заявка уже обрабатывается или завершена: {request.get('status')}.", show_alert=True)
+            return
+        request["status"] = "publishing"
+        request["processing_admin_id"] = callback.from_user.id
+        request["updated_at"] = datetime.now(timezone.utc).isoformat()
+        await save_suggestions(suggestions)
 
     try:
         sent_message = await publish_post(request)
-
         channel_username = CHANNEL_ID.replace("@", "")
         post_link = f"https://t.me/{channel_username}/{sent_message.message_id}"
-
-        del suggestions[request_id]
-        await save_suggestions(suggestions)
-
-        await callback.message.edit_reply_markup(reply_markup=None)
-        await callback.answer("✅ Пост опубликован!")
     except Exception as e:
-        logging.error(f"Ошибка публикации: {e}")
-        await callback.answer("❌ Ошибка публикации.", show_alert=True)
+        logging.exception(f"Ошибка публикации заявки {request_id}: {e}")
+        async with request_action_lock:
+            suggestions = await load_suggestions()
+            current = suggestions.get(request_id)
+            if current and current.get("status") == "publishing" and current.get("processing_admin_id") == callback.from_user.id:
+                current["status"] = "pending"
+                current.pop("processing_admin_id", None)
+                current["last_error"] = str(e)[:500]
+                await save_suggestions(suggestions)
+        await callback.answer("❌ Ошибка публикации. Заявка возвращена в ожидание.", show_alert=True)
         return
 
-    # Уведомление автору — отдельно, чтобы его ошибка не выглядела как ошибка публикации
-    await notify_user(
-        request["user_id"],
-        f"🔥 Твою историю опубликовали!\nПосмотреть можно здесь: {post_link}"
-    )
+    async with request_action_lock:
+        suggestions = await load_suggestions()
+        current = suggestions.get(request_id)
+        if current:
+            current["status"] = "published"
+            current["processed_by"] = callback.from_user.id
+            current["processed_at"] = datetime.now(timezone.utc).isoformat()
+            current["post_link"] = post_link
+            current.pop("processing_admin_id", None)
+            await save_suggestions(suggestions)
+
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except TelegramAPIError:
+        pass
+    await callback.answer("✅ Пост опубликован!")
+    for admin_id in await get_request_admin_ids():
+        if admin_id != callback.from_user.id:
+            try:
+                await bot.send_message(admin_id, f"ℹ️ Заявка №{request_id} уже принята администратором <code>{callback.from_user.id}</code> и опубликована.")
+            except TelegramAPIError:
+                pass
+    await notify_user(request["user_id"], f"🔥 Твою историю опубликовали!\nПосмотреть можно здесь: {post_link}")
 
 
 # ==================================================
@@ -1553,12 +1674,16 @@ async def edit_post_prep(callback: CallbackQuery, state: FSMContext):
         return
 
     request_id = callback.data.split(":")[1]
-    request = get_request(request_id)
-
-    if not request:
-        await callback.message.edit_reply_markup(reply_markup=None)
-        await callback.answer("⚠️ Заявка не найдена.", show_alert=True)
-        return
+    async with request_action_lock:
+        suggestions = await load_suggestions()
+        request = suggestions.get(request_id)
+        if not request or request.get("status", "pending") != "pending":
+            await callback.answer("⚠️ Заявка уже обрабатывается или завершена.", show_alert=True)
+            return
+        request["status"] = "editing"
+        request["processing_admin_id"] = callback.from_user.id
+        request["updated_at"] = datetime.now(timezone.utc).isoformat()
+        await save_suggestions(suggestions)
 
     await state.set_state(AdminStates.waiting_edit_text)
     await state.update_data(request_id=request_id)
@@ -1571,47 +1696,57 @@ async def edit_post_prep(callback: CallbackQuery, state: FSMContext):
 async def save_edited_post(message: Message, state: FSMContext):
     if message.from_user.id != ADMIN_ID:
         return
-
     new_text = message.text or message.caption
     if not new_text:
         await message.answer("❌ Отправь текст обычным сообщением.")
         return
 
     data = await state.get_data()
-    request_id = data["request_id"]
-    suggestions = await load_suggestions()
-    request = suggestions.get(request_id)
-
-    if not request:
-        await message.answer("Заявка не найдена.")
-        await state.clear()
-        return
-
-    if request["post_type"] == "text":
-        request["post_text"] = new_text
-    else:
-        request["post_caption"] = new_text
+    request_id = str(data.get("request_id", ""))
+    async with request_action_lock:
+        suggestions = await load_suggestions()
+        request = suggestions.get(request_id)
+        if not request or request.get("status") != "editing" or request.get("processing_admin_id") != message.from_user.id:
+            await message.answer("⚠️ Заявка больше не закреплена за тобой.")
+            await state.clear()
+            return
+        if request["post_type"] == "text":
+            request["post_text"] = new_text
+        else:
+            request["post_caption"] = new_text
+        await save_suggestions(suggestions)
 
     try:
         sent_message = await publish_post(request)
-
         channel_username = CHANNEL_ID.replace("@", "")
         post_link = f"https://t.me/{channel_username}/{sent_message.message_id}"
-
-        del suggestions[request_id]
-        await save_suggestions(suggestions)
-
-        await message.answer(f"✅ Заявка №{request_id} отредактирована и опубликована!", reply_markup=ReplyKeyboardRemove())
     except Exception as e:
-        logging.error(f"Ошибка публикации отредактированного поста: {e}")
-        await message.answer("❌ Ошибка публикации.")
+        logging.exception(f"Ошибка публикации отредактированного поста {request_id}: {e}")
+        async with request_action_lock:
+            suggestions = await load_suggestions()
+            current = suggestions.get(request_id)
+            if current and current.get("status") == "editing" and current.get("processing_admin_id") == message.from_user.id:
+                current["status"] = "pending"
+                current.pop("processing_admin_id", None)
+                current["last_error"] = str(e)[:500]
+                await save_suggestions(suggestions)
+        await message.answer("❌ Ошибка публикации. Заявка возвращена в ожидание.")
         await state.clear()
         return
 
-    await notify_user(
-        request["user_id"],
-        f"🔥 Твою историю (после правок) опубликовали!\nПосмотреть можно здесь: {post_link}"
-    )
+    async with request_action_lock:
+        suggestions = await load_suggestions()
+        current = suggestions.get(request_id)
+        if current:
+            current["status"] = "published"
+            current["processed_by"] = message.from_user.id
+            current["processed_at"] = datetime.now(timezone.utc).isoformat()
+            current["post_link"] = post_link
+            current.pop("processing_admin_id", None)
+            await save_suggestions(suggestions)
+
+    await message.answer(f"✅ Заявка №{request_id} отредактирована и опубликована!", reply_markup=ReplyKeyboardRemove())
+    await notify_user(request["user_id"], f"🔥 Твою историю (после правок) опубликовали!\nПосмотреть можно здесь: {post_link}")
     await state.clear()
 
 
@@ -1621,46 +1756,59 @@ async def save_edited_post(message: Message, state: FSMContext):
 
 @main_router.callback_query(F.data.startswith("reject:"))
 async def reject_post(callback: CallbackQuery, state: FSMContext):
-    if callback.from_user.id != ADMIN_ID:
+    if not await is_request_admin(callback.from_user.id):
         await callback.answer("⛔ Нет доступа!", show_alert=True)
         return
-    request_id = callback.data.split(":")[1]
+    request_id = callback.data.split(":", 1)[1]
     request = get_request(request_id)
-    if not request:
-        await callback.message.edit_reply_markup(reply_markup=None)
-        await callback.answer("⚠️ Заявка уже обработана или удалена.", show_alert=True)
+    if not request or request.get("status", "pending") != "pending":
+        await callback.answer("⚠️ Заявка уже обрабатывается или завершена.", show_alert=True)
         return
 
     await state.set_state(AdminStates.waiting_reason)
     await state.update_data(request_id=request_id)
-    await callback.message.answer("❌ Напиши причину отклонения:")
+    await callback.message.answer(f"❌ Напиши причину отклонения заявки №{request_id}:")
     await callback.answer()
 
 
 @main_router.message(AdminStates.waiting_reason)
 async def reject_reason(message: Message, state: FSMContext):
-    if message.from_user.id != ADMIN_ID:
+    if not await is_request_admin(message.from_user.id):
         return
     if not message.text:
         await message.answer("❌ Отправь причину текстом.")
         return
 
     data = await state.get_data()
-    request_id = data["request_id"]
-    suggestions = await load_suggestions()
-    request = suggestions.get(request_id)
-
-    if request:
-        try:
-            await bot.send_message(request["user_id"], f"❌ Твой пост отклонён.\nПричина: {html.escape(message.text)}")
-        except Exception as e:
-            logging.warning(f"Не удалось отправить причину отклонения: {e}")
-            await message.answer("⚠️ Не удалось уведомить автора (возможно, он заблокировал бота). Заявка всё равно удалена.")
-        del suggestions[request_id]
+    request_id = str(data.get("request_id", ""))
+    # Проверка и изменение статуса выполняются под одним lock: отклонить сможет только один администратор.
+    async with request_action_lock:
+        suggestions = await load_suggestions()
+        request = suggestions.get(request_id)
+        if not request or request.get("status", "pending") != "pending":
+            await message.answer("⚠️ Заявка уже обрабатывается или завершена. Повторное отклонение невозможно.", reply_markup=ReplyKeyboardRemove())
+            await state.clear()
+            return
+        request["status"] = "rejected"
+        request["processed_by"] = message.from_user.id
+        request["processed_at"] = datetime.now(timezone.utc).isoformat()
+        request["reject_reason"] = message.text[:1000]
         await save_suggestions(suggestions)
-        await message.answer("✅ Заявка отклонена и удалена.", reply_markup=ReplyKeyboardRemove())
-    else:
-        await message.answer("⚠️ Заявка уже обработана или удалена.", reply_markup=ReplyKeyboardRemove())
+
+    try:
+        await bot.send_message(request["user_id"], f"❌ Твой пост отклонён.\nПричина: {html.escape(message.text[:1000])}")
+        notify_result = "Автор уведомлён."
+    except Exception as e:
+        logging.warning(f"Не удалось уведомить автора по заявке {request_id}: {e}")
+        notify_result = "⚠️ Не удалось уведомить автора, но заявка отклонена."
+
+    await message.answer(f"✅ Заявка №{request_id} отклонена. {notify_result}", reply_markup=ReplyKeyboardRemove())
+    for admin_id in await get_request_admin_ids():
+        if admin_id != message.from_user.id:
+            try:
+                await bot.send_message(admin_id, f"ℹ️ Заявка №{request_id} отклонена администратором <code>{message.from_user.id}</code>.\nПричина: {html.escape(message.text[:700])}")
+            except TelegramAPIError:
+                pass
     await state.clear()
 
 
@@ -2021,9 +2169,11 @@ async def main():
     # Скачиваем актуальные файлы с GitHub при старте (защита от сброса на Render при сне)
     await download_file_from_github(GITHUB_USERS_FILE)
     await download_file_from_github(GITHUB_SUGGESTIONS_FILE)
+    await download_file_from_github(GITHUB_ADMINS_FILE)
 
     ensure_file(GITHUB_USERS_FILE)
     ensure_file(GITHUB_SUGGESTIONS_FILE)
+    ensure_file(GITHUB_ADMINS_FILE)
     asyncio.create_task(github_sync_background_loop())
     asyncio.create_task(self_ping_loop())
     asyncio.create_task(birthday_loop())
