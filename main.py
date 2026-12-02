@@ -61,7 +61,6 @@ GITHUB_USERS_FILE = os.getenv("GITHUB_USERS_FILE", "data/users.json").strip()
 GITHUB_SUGGESTIONS_FILE = os.getenv("GITHUB_SUGGESTIONS_FILE", "data/suggestions.json").strip()
 GITHUB_ADMINS_FILE = os.getenv("GITHUB_ADMINS_FILE", "data/admins.json").strip()
 
-# ID дополнительных администраторов (главный ADMIN_ID всегда имеет полный доступ)
 SECONDARY_ADMIN_IDS = set()
 
 def is_request_admin(user_id: int) -> bool:
@@ -197,12 +196,8 @@ async def load_secondary_admins():
     try:
         with open(GITHUB_ADMINS_FILE, "r", encoding="utf-8") as f:
             raw = json.load(f)
-        if isinstance(raw, list):
-            SECONDARY_ADMIN_IDS = {int(x) for x in raw if str(x).isdigit() and int(x) != ADMIN_ID}
-        elif isinstance(raw, dict):
-            SECONDARY_ADMIN_IDS = {int(x) for x in raw.get("admins", []) if str(x).isdigit() and int(x) != ADMIN_ID}
-        else:
-            SECONDARY_ADMIN_IDS = set()
+        values = raw if isinstance(raw, list) else raw.get("admins", []) if isinstance(raw, dict) else []
+        SECONDARY_ADMIN_IDS = {int(x) for x in values if str(x).isdigit() and int(x) != ADMIN_ID}
     except Exception:
         logging.exception("Не удалось загрузить список дополнительных администраторов")
         SECONDARY_ADMIN_IDS = set()
@@ -649,6 +644,14 @@ def main_keyboard(is_admin: bool = False):
     return ReplyKeyboardMarkup(keyboard=keyboard, resize_keyboard=True)
 
 
+def request_admin_keyboard():
+    """Ограниченная клавиатура второго администратора: только очередь заявок."""
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text="📋 Заявки")]],
+        resize_keyboard=True
+    )
+
+
 HOW_TEXT = (
     "ℹ️ <b>Как пользоваться ботом</b>\n\n"
     "Через этого бота можно отправить свой пост в наш канал.\n\n"
@@ -757,15 +760,19 @@ def anon_keyboard():
     ]])
 
 
-def admin_keyboard(request_id, user_id):
-    return InlineKeyboardMarkup(inline_keyboard=[
+def admin_keyboard(request_id, user_id=None, is_main_admin=False):
+    rows = [
         [InlineKeyboardButton(text="✅ Принять", callback_data=f"accept:{request_id}"),
          InlineKeyboardButton(text="✏️ Редактировать", callback_data=f"edit_prep:{request_id}")],
-        [InlineKeyboardButton(text="❌ Отклонить", callback_data=f"reject:{request_id}"),
-         InlineKeyboardButton(text="✉️ Написать автору", callback_data=f"write_author:{user_id}")],
-        [InlineKeyboardButton(text="🚫 Забанить автора", callback_data=f"ban_ask:{request_id}:{user_id}")]
-    ])
-
+        [InlineKeyboardButton(text="❌ Отклонить", callback_data=f"reject:{request_id}")]
+    ]
+    # Расширенные кнопки остаются только у главного администратора.
+    if is_main_admin and user_id is not None:
+        rows.append([
+            InlineKeyboardButton(text="✉️ Написать автору", callback_data=f"write_author:{user_id}"),
+            InlineKeyboardButton(text="🚫 Забанить автора", callback_data=f"ban_ask:{request_id}:{user_id}")
+        ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 def support_admin_keyboard(user_id):
     return InlineKeyboardMarkup(inline_keyboard=[[
@@ -1124,53 +1131,51 @@ async def show_stats(message: Message, state: FSMContext):
 
 
 # ==================================================
-# УПРАВЛЕНИЕ ВТОРЫМ АДМИНИСТРАТОРОМ (ТОЛЬКО ГЛАВНЫЙ АДМИН)
-# Использование: /addadmin ID, /removeadmin ID
-# Также поддерживаются: «админ ID» и «снять админа ID».
+# УПРАВЛЕНИЕ ДОПОЛНИТЕЛЬНЫМИ АДМИНАМИ — ТОЛЬКО ГЛАВНЫЙ
 # ==================================================
 
 @main_router.message(Command("addadmin"))
 @main_router.message(F.text.regexp(r"^админ\s+\d+$", flags=re.IGNORECASE))
 async def add_secondary_admin(message: Message, command: CommandObject = None):
     if message.from_user.id != ADMIN_ID:
-        await message.answer("⛔ Добавлять администраторов может только главный администратор.")
+        await message.answer("⛔ Только главный администратор может добавлять админов.")
         return
     raw_id = command.args.strip() if command and command.args else ""
     if not raw_id and message.text:
         match = re.search(r"(\d+)$", message.text.strip())
         raw_id = match.group(1) if match else ""
     if not raw_id.isdigit():
-        await message.answer("Укажи ID: /addadmin 123456789")
+        await message.answer("Формат: /addadmin ID или админ ID")
         return
     target_id = int(raw_id)
     if target_id == ADMIN_ID:
-        await message.answer("Это главный администратор.")
+        await message.answer("Это уже главный администратор.")
         return
     SECONDARY_ADMIN_IDS.add(target_id)
     await save_secondary_admins()
-    await message.answer(f"✅ Администратор {target_id} добавлен. Новые заявки будут приходить ему.")
+    await message.answer(f"✅ {target_id} добавлен как администратор заявок. Он сможет только принимать, редактировать и отклонять заявки.")
 
 
 @main_router.message(Command("removeadmin"))
 @main_router.message(F.text.regexp(r"^снять\s+админа\s+\d+$", flags=re.IGNORECASE))
 async def remove_secondary_admin(message: Message, command: CommandObject = None):
     if message.from_user.id != ADMIN_ID:
-        await message.answer("⛔ Снимать администраторов может только главный администратор.")
+        await message.answer("⛔ Только главный администратор может снимать админов.")
         return
     raw_id = command.args.strip() if command and command.args else ""
     if not raw_id and message.text:
         match = re.search(r"(\d+)$", message.text.strip())
         raw_id = match.group(1) if match else ""
     if not raw_id.isdigit():
-        await message.answer("Укажи ID: /removeadmin 123456789")
+        await message.answer("Формат: /removeadmin ID или снять админа ID")
         return
     target_id = int(raw_id)
     if target_id not in SECONDARY_ADMIN_IDS:
-        await message.answer("Этот пользователь не является вторым администратором.")
+        await message.answer("Такого дополнительного администратора нет.")
         return
     SECONDARY_ADMIN_IDS.discard(target_id)
     await save_secondary_admins()
-    await message.answer(f"✅ Администратор {target_id} снят. Новые заявки ему приходить не будут.")
+    await message.answer(f"✅ {target_id} снят. Новые заявки ему приходить не будут.")
 
 
 @main_router.message(Command("admins"))
@@ -1178,7 +1183,7 @@ async def list_secondary_admins(message: Message):
     if message.from_user.id != ADMIN_ID:
         return
     ids = sorted(SECONDARY_ADMIN_IDS)
-    await message.answer("👑 Главный администратор: " + str(ADMIN_ID) + "\n" + ("\n".join(map(str, ids)) if ids else "Дополнительных администраторов нет."))
+    await message.answer("👑 Главный: " + str(ADMIN_ID) + "\n" + ("\n".join(map(str, ids)) if ids else "Дополнительных админов нет."))
 
 
 # ==================================================
@@ -1189,13 +1194,12 @@ QUEUE_SHOW_MAX = 20
 
 
 async def send_request_card(req: dict):
-    """Отправляет заявку всем администраторам с кнопками управления."""
+    """Отправляет карточку заявки главному и дополнительным админам."""
     request_id = req["id"]
-    kb = admin_keyboard(request_id, req["user_id"])
     anon_status = "🕶 Анонимно" if req.get("is_anon") else "👤 С автором"
     ptype = req.get("post_type")
-
     for admin_id in [ADMIN_ID, *sorted(SECONDARY_ADMIN_IDS)]:
+        kb = admin_keyboard(request_id, req["user_id"], is_main_admin=(admin_id == ADMIN_ID))
         try:
             if ptype == "text":
                 text = clean_post_text(req.get("post_text", ""))
@@ -1232,13 +1236,13 @@ async def show_queue(message: Message, state: FSMContext):
     suggestions = await load_suggestions()
 
     if not suggestions:
-        await message.answer("✅ Заявок на рассмотрении нет.", reply_markup=main_keyboard(True))
+        await message.answer("✅ Заявок на рассмотрении нет.", reply_markup=request_admin_keyboard())
         return
 
     items = list(suggestions.values())
     await message.answer(
         f"📋 Заявок на рассмотрении: <b>{len(items)}</b>. Присылаю с кнопками:",
-        reply_markup=main_keyboard(True)
+        reply_markup=request_admin_keyboard()
     )
 
     for req in items[:QUEUE_SHOW_MAX]:
@@ -1554,39 +1558,35 @@ async def process_anon_choice(callback: CallbackQuery, state: FSMContext):
     try:
         delivered = 0
         for admin_id in [ADMIN_ID, *sorted(SECONDARY_ADMIN_IDS)]:
+            kb = admin_keyboard(request_id, data["user_id"], is_main_admin=(admin_id == ADMIN_ID))
             try:
                 if data["post_type"] == "text":
-                    await bot.send_message(admin_id, f"📩 Новая заявка №{request_id} ({anon_status})\n\n📝 Текст:\n{html.escape(data['post_text'])}", reply_markup=admin_keyboard(request_id, data["user_id"]))
-                elif data["post_type"] == "photo":
+                    await bot.send_message(admin_id, f"📩 Новая заявка №{request_id} ({anon_status})\n\n📝 Текст:\n{html.escape(data['post_text'])}", reply_markup=kb)
+                elif data["post_type"] in ("photo", "video"):
                     preview_caption = f"📩 Новая заявка №{request_id} ({anon_status})"
                     media_caption = clean_post_text(data.get("post_caption", ""))
                     if media_caption:
                         preview_caption += f"\n\n📝 Подпись автора:\n{html.escape(media_caption)}"
                     if len(preview_caption) <= 1024:
-                        await bot.send_photo(admin_id, photo=data["file_id"], caption=preview_caption, reply_markup=admin_keyboard(request_id, data["user_id"]))
+                        if data["post_type"] == "photo":
+                            await bot.send_photo(admin_id, photo=data["file_id"], caption=preview_caption, reply_markup=kb)
+                        else:
+                            await bot.send_video(admin_id, video=data["file_id"], caption=preview_caption, reply_markup=kb)
                     else:
-                        await bot.send_photo(admin_id, photo=data["file_id"])
-                        await bot.send_message(admin_id, preview_caption, reply_markup=admin_keyboard(request_id, data["user_id"]))
-                elif data["post_type"] == "video":
-                    preview_caption = f"📩 Новая заявка №{request_id} ({anon_status})"
-                    media_caption = clean_post_text(data.get("post_caption", ""))
-                    if media_caption:
-                        preview_caption += f"\n\n📝 Подпись автора:\n{html.escape(media_caption)}"
-                    if len(preview_caption) <= 1024:
-                        await bot.send_video(admin_id, video=data["file_id"], caption=preview_caption, reply_markup=admin_keyboard(request_id, data["user_id"]))
-                    else:
-                        await bot.send_video(admin_id, video=data["file_id"])
-                        await bot.send_message(admin_id, preview_caption, reply_markup=admin_keyboard(request_id, data["user_id"]))
+                        if data["post_type"] == "photo":
+                            await bot.send_photo(admin_id, photo=data["file_id"])
+                        else:
+                            await bot.send_video(admin_id, video=data["file_id"])
+                        await bot.send_message(admin_id, preview_caption, reply_markup=kb)
                 elif data["post_type"] == "sticker":
                     await bot.send_sticker(admin_id, sticker=data["file_id"])
-                    await bot.send_message(admin_id, f"📩 Новая заявка №{request_id} (Стикер | {anon_status})", reply_markup=admin_keyboard(request_id, data["user_id"]))
+                    await bot.send_message(admin_id, f"📩 Новая заявка №{request_id} (Стикер | {anon_status})", reply_markup=kb)
                 delivered += 1
             except Exception as admin_error:
                 logging.warning(f"Не удалось отправить заявку №{request_id} админу {admin_id}: {admin_error}")
         if delivered == 0:
             raise RuntimeError("Не удалось доставить заявку ни одному администратору")
-
-        await callback.message.edit_text("✅ Твой пост отправлен администратору!")
+        await callback.message.edit_text("✅ Твой пост отправлен администраторам!")
         await callback.message.answer("Главное меню:", reply_markup=main_keyboard(False))
 
         # Запускаем таймер лимита только после успешной отправки
