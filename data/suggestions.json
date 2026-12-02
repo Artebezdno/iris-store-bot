@@ -10,5 +10,17 @@
         "post_type": "text",
         "file_id": "",
         "is_anon": 0
+    },
+    "1796197552949": {
+        "id": "1796197552949",
+        "user_id": 7837011810,
+        "author_name": "Артем",
+        "username": "Artemwesh",
+        "status": "pending",
+        "post_text": "Кто пчёлок уважает\nКто к ним не пристаёт\nТого они не жалят\nТому приносят мёд",
+        "post_caption": "",
+        "post_type": "text",
+        "file_id": "",
+        "is_anon": 0
     }
 }
