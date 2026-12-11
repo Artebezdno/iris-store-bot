@@ -36,14 +36,6 @@
         "status": "active",
         "last_post_ts": 1796128440.6062589,
         "birthday": "11.12.2013",
-        "pending_greetings": [
-            {
-                "id": 1794913920239,
-                "from_id": 7837011810,
-                "from_name": "Артем",
-                "text": "С днюхой"
-            }
-        ],
         "last_congrats_year": 2026
     },
     "7740821289": {
