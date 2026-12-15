@@ -249,7 +249,7 @@ async def register_user(user):
     uid_str = str(user.id)
     old = users.get(uid_str, {})
     users[uid_str] = {
-        **old,  # сохраняем last_post_ts и прочие поля
+        **old,  # сохраняем last_post_ts, reputation, rep_msgs и прочие поля
         "user_id": user.id,
         "username": user.username or "",
         "full_name": user.full_name or "",
@@ -713,6 +713,13 @@ FAQ_ITEMS = {
         "Если день рождения не сегодня, бот предложит отправить сразу или в день рождения.\n\n"
         "Можно отправлять не больше 3 поздравлений в час."
     ),
+    "rep": (
+        "⭐ Что такое репутация?",
+        "⭐ <b>Что такое репутация?</b>\n\n"
+        "В группах, где есть бот, можно ответить на чьё-то сообщение знаком <b>+</b> или <b>-</b>. "
+        "Репутация автора сообщения изменится на 1, а бот обновит своё сообщение с текущим числом.\n\n"
+        "Голосовать за себя и за ботов нельзя. Между голосами нужна небольшая пауза."
+    ),
     "support": (
         "💬 Как связаться с админом?",
         "💬 <b>Как связаться с админом?</b>\n\n"
@@ -1116,6 +1123,7 @@ async def show_stats(message: Message, state: FSMContext):
     pending = len(suggestions)
     with_bday = sum(1 for u in users.values() if u.get("birthday"))
     banned_n = sum(1 for u in users.values() if u.get("banned"))
+    with_rep = sum(1 for u in users.values() if u.get("reputation"))
 
     await message.answer(
         "📊 <b>Статистика</b>\n\n"
@@ -1123,6 +1131,7 @@ async def show_stats(message: Message, state: FSMContext):
         f"🚫 Заблокировали бота: <b>{blocked}</b>\n"
         f"📁 Всего запускали: <b>{total}</b>\n"
         f"🎂 Указали день рождения: <b>{with_bday}</b>\n"
+        f"⭐ С репутацией: <b>{with_rep}</b>\n"
         f"⛔ В бане: <b>{banned_n}</b>\n\n"
         f"📩 Заявок на рассмотрении: <b>{pending}</b>\n\n"
         "✉️ Чтобы написать человеку, отправь ID на первой строке, а текст со второй.",
@@ -1392,7 +1401,7 @@ async def ban_no(callback: CallbackQuery):
         await callback.answer("⛔ Нет доступа!", show_alert=True)
         return
     _, request_id, user_id = callback.data.split(":")
-    await callback.message.edit_reply_markup(reply_markup=admin_keyboard(request_id, int(user_id)))
+    await callback.message.edit_reply_markup(reply_markup=admin_keyboard(request_id, int(user_id), is_main_admin=True))
     await callback.answer("Отменено.")
 
 
@@ -2127,11 +2136,104 @@ async def write_author_send(message: Message, state: FSMContext):
 
 
 # ==================================================
+# РЕПУТАЦИЯ (+ / - в ответ на сообщение в группе)
+# Человек отвечает "+" или "-" на чьё-то сообщение:
+# репутация автора меняется, а бот НЕ пишет новую строку,
+# а редактирует своё прежнее сообщение с репутацией (было 2 -> стало 1).
+# Репутация хранится в users.json: reputation и rep_msgs.
+# ==================================================
+
+REP_COOLDOWN = 30  # секунд между голосами одного человека
+REP_PATTERN = r"^\s*[+\-−–—]\s*$"
+REP_PLUS_SIGNS = {"+"}
+
+rep_router = Router()
+rep_router.message.filter(F.chat.type.in_({"group", "supergroup"}))
+
+rep_lock = asyncio.Lock()
+rep_last_vote = {}  # voter_id -> время последнего голоса
+
+
+def rep_text(user_id, name, rep: int) -> str:
+    sign = f"+{rep}" if rep > 0 else str(rep)
+    return f"⭐ Репутация {author_link(user_id, name or 'Пользователь')}: <b>{sign}</b>"
+
+
+@rep_router.message(F.reply_to_message, F.text.regexp(REP_PATTERN))
+async def reputation_vote(message: Message):
+    voter = message.from_user
+    target = message.reply_to_message.from_user
+
+    # Нельзя: боты, самому себе, анонимные админы/каналы
+    if not voter or not target or target.is_bot or target.id == voter.id:
+        return
+    if await is_banned(voter.id):
+        return
+
+    # Защита от накрутки
+    now = time.time()
+    if now - rep_last_vote.get(voter.id, 0) < REP_COOLDOWN:
+        return
+    rep_last_vote[voter.id] = now
+
+    delta = 1 if message.text.strip() in REP_PLUS_SIGNS else -1
+    chat_key = str(message.chat.id)
+
+    async with rep_lock:
+        users = await load_users()
+        uid = str(target.id)
+        rec = users.get(uid)
+        if rec is None:
+            # Человек ещё не запускал бота: создаём запись.
+            # Статус "blocked", чтобы рассылка не пыталась ему писать;
+            # после /start register_user сам поставит "active".
+            rec = {
+                "user_id": target.id,
+                "username": target.username or "",
+                "full_name": target.full_name or "",
+                "status": "blocked",
+            }
+            users[uid] = rec
+
+        rec["reputation"] = int(rec.get("reputation", 0)) + delta
+        rep = rec["reputation"]
+        name = rec.get("full_name") or target.full_name
+        text = rep_text(target.id, name, rep)
+
+        msgs = rec.setdefault("rep_msgs", {})
+        old_id = msgs.get(chat_key)
+
+        edited = False
+        if old_id:
+            try:
+                await bot.edit_message_text(
+                    text, chat_id=message.chat.id, message_id=old_id
+                )
+                edited = True
+            except TelegramBadRequest as e:
+                if "not modified" in str(e).lower():
+                    edited = True
+                # иначе сообщение удалено/недоступно: отправим новое
+            except TelegramAPIError:
+                pass
+
+        if not edited:
+            try:
+                sent = await message.reply(text)
+                msgs[chat_key] = sent.message_id
+            except TelegramAPIError as e:
+                logging.warning(f"Не удалось отправить репутацию: {e}")
+
+        await save_users(users)
+
+
+# ==================================================
 # РЕЖИМ ГРУППЫ (отдельный файл group.py)
 # В группах бот отвечает только на команды, без клавиатур.
 # ==================================================
 
 dp.include_router(main_router)
+dp.include_router(rep_router)  # репутация: должен стоять до роутера группы
 dp.include_router(group_mode.create_group_router(bot, is_subscribed, ADMIN_ID, CHANNEL_URL))
 
 
