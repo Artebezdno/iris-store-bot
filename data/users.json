@@ -126,5 +126,15 @@
         "username": "",
         "full_name": "Mother Bo",
         "status": "active"
+    },
+    "6916319327": {
+        "user_id": 6916319327,
+        "username": "nika14367",
+        "full_name": "여우 새끼",
+        "status": "blocked",
+        "reputation": -1,
+        "rep_msgs": {
+            "-1004393357633": 7544
+        }
     }
 }
