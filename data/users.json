@@ -20,7 +20,7 @@
         "username": "Artemwesh",
         "full_name": "Артем",
         "status": "active",
-        "last_post_ts": 1798140895.1914895,
+        "last_post_ts": 1798140935.1589282,
         "last_support_ts": 1795813694.5667372,
         "birthday": "28.08.2009",
         "greet_ts": [
@@ -40,7 +40,11 @@
         "status": "active",
         "last_post_ts": 1797853533.4088821,
         "birthday": "11.12.2013",
-        "last_congrats_year": 2026
+        "last_congrats_year": 2026,
+        "reputation": 1,
+        "rep_msgs": {
+            "-1003987513566": 181
+        }
     },
     "7740821289": {
         "user_id": 7740821289,
