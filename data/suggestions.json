@@ -34,5 +34,17 @@
         "post_type": "photo",
         "file_id": "AgACAgIAAxkBAAIUUGsyTLxUtNsf3ZOSwVGLPBZberS7AAKGJmsbfbmYSYvJ0gImmmHJAQADAgADeQADPQQ",
         "is_anon": 1
+    },
+    "1798459093828": {
+        "id": "1798459093828",
+        "user_id": 7837011810,
+        "author_name": "Артем",
+        "username": "Artemwesh",
+        "status": "pending",
+        "post_text": "Добрый день! Старый владелец ушёл на пенсию, теперь с вами новый владелец ☺️",
+        "post_caption": "",
+        "post_type": "text",
+        "file_id": "",
+        "is_anon": 0
     }
 }
