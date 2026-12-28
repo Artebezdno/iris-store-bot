@@ -22,17 +22,5 @@
         "post_type": "text",
         "file_id": "",
         "is_anon": 0
-    },
-    "1798458001428": {
-        "id": "1798458001428",
-        "user_id": 7837011810,
-        "author_name": "Артем",
-        "username": "Artemwesh",
-        "status": "pending",
-        "post_text": "",
-        "post_caption": "",
-        "post_type": "photo",
-        "file_id": "AgACAgIAAxkBAAIUFGsySo_yvgoMJMT6-VRrK2mkNsdVAAJ2JmsbfbmYSR7sKi7KKo1IAQADAgADeQADPQQ",
-        "is_anon": 1
     }
 }
