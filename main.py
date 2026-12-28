@@ -42,7 +42,7 @@ except ImportError:  # очень старый Python
 # ==================================================
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-ADMIN_ID = 7837011810
+ADMIN_ID = 6817168108
 CHANNEL_ID = "@zapillspost"
 CHANNEL_URL = "https://t.me/zapillspost"
 RENDER_URL = "https://iris-store-bot-eqkf.onrender.com/"
