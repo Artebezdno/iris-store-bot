@@ -10,5 +10,17 @@
         "post_type": "text",
         "file_id": "",
         "is_anon": 0
+    },
+    "1798456234277": {
+        "id": "1798456234277",
+        "user_id": 7837011810,
+        "author_name": "Артем",
+        "username": "Artemwesh",
+        "status": "pending",
+        "post_text": "А ну проверяй",
+        "post_caption": "",
+        "post_type": "text",
+        "file_id": "",
+        "is_anon": 0
     }
 }
