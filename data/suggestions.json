@@ -22,5 +22,17 @@
         "post_type": "text",
         "file_id": "",
         "is_anon": 0
+    },
+    "1798456553059": {
+        "id": "1798456553059",
+        "user_id": 7837011810,
+        "author_name": "Артем",
+        "username": "Artemwesh",
+        "status": "pending",
+        "post_text": "",
+        "post_caption": "СИК СЕВЕНННННН",
+        "post_type": "photo",
+        "file_id": "AgACAgIAAxkBAAIT62syROcm3tXl-3MBb4hlY6Bpe74eAAIBJmsbfbmYSa34Y7tjURLzAQADAgADeAADPQQ",
+        "is_anon": 1
     }
 }
