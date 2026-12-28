@@ -22,17 +22,5 @@
         "post_type": "text",
         "file_id": "",
         "is_anon": 0
-    },
-    "1798457053732": {
-        "id": "1798457053732",
-        "user_id": 8787617840,
-        "author_name": "Андрей",
-        "username": "andreyko_Ol",
-        "status": "pending",
-        "post_text": "",
-        "post_caption": "А я зуб выбил",
-        "post_type": "photo",
-        "file_id": "AgACAgIAAxkBAAIUB2syRtrE9xV4X_pXDFsrh7v_A6XQAAJcLGsbo3mRSYeff2tobh2aAQADAgADeAADPQQ",
-        "is_anon": 0
     }
 }
