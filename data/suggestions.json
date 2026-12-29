@@ -46,5 +46,17 @@
         "post_type": "text",
         "file_id": "",
         "is_anon": 0
+    },
+    "1798545286979": {
+        "id": "1798545286979",
+        "user_id": 7837011810,
+        "author_name": "Артем",
+        "username": "Artemwesh",
+        "status": "pending",
+        "post_text": "",
+        "post_caption": "А у меня РОЗЕТКА возле КРОВАТИ ✌️",
+        "post_type": "photo",
+        "file_id": "AgACAgIAAxkBAAIUeWszn4V6eyU8ZN1ZIF4o1cgV2yvRAAJWI2sbfbmgSQitTjyTwQv5AQADAgADeQADPQQ",
+        "is_anon": 1
     }
 }
