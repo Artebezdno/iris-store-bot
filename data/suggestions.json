@@ -46,5 +46,17 @@
         "post_type": "text",
         "file_id": "",
         "is_anon": 0
+    },
+    "1798545674870": {
+        "id": "1798545674870",
+        "user_id": 7837011810,
+        "author_name": "Артем",
+        "username": "Artemwesh",
+        "status": "pending",
+        "post_text": "",
+        "post_caption": "Ребята, берите аккаунты",
+        "post_type": "photo",
+        "file_id": "AgACAgIAAxkBAAIUoGszoQiGEb698lwAAUiG2me2xh_yKgACZyNrG325oEkm3L_JXKv_ngEAAwIAA3kAAz0E",
+        "is_anon": 1
     }
 }
