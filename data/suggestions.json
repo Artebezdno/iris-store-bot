@@ -46,17 +46,5 @@
         "post_type": "text",
         "file_id": "",
         "is_anon": 0
-    },
-    "1798783726988": {
-        "id": "1798783726988",
-        "user_id": 7837011810,
-        "author_name": "Артем",
-        "username": "Artemwesh",
-        "status": "pending",
-        "post_text": "С НОВЫМ ГОДОМ",
-        "post_caption": "",
-        "post_type": "text",
-        "file_id": "",
-        "is_anon": 1
     }
 }
