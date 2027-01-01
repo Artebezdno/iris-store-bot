@@ -58,5 +58,17 @@
         "post_type": "text",
         "file_id": "",
         "is_anon": 1
+    },
+    "1798789610105": {
+        "id": "1798789610105",
+        "user_id": 7837011810,
+        "author_name": "Артем",
+        "username": "Artemwesh",
+        "status": "pending",
+        "post_text": "С новай годай",
+        "post_caption": "",
+        "post_type": "text",
+        "file_id": "",
+        "is_anon": 0
     }
 }
